@@ -15,7 +15,7 @@ flowchart TD
     classDef stop fill:#fee2e2,stroke:#b91c1c,color:#111827
 ```
 
-Files, commands and settings had other names when the tests on the device were made. After the renaming, the compiled drivers and `nas-stream` have the same machine code as before, and the partition layout, the converted firmware and the MP4 files come out byte for byte the same. The complete image was built again, and the paths in the emulator were run with the present names, except where the table says otherwise.
+Files, commands and settings had other names when the tests on the device were made. After the renaming, the compiled drivers and `nas-stream` have the same machine code as before, and the partition layout, the converted firmware and the MP4 files come out byte for byte the same. The complete image was built again, and the paths in the emulator were run with the present names.
 
 ## On the device
 
@@ -87,7 +87,7 @@ An emulated NAS (QEMU, 1 GB of RAM, SATA disk, USB stick) with this Debian image
 | Factory disk: kernel update, rollback, `back-to-android` | works, slot A unchanged. After the rollback every partition has its old checksum |
 | Empty disk: installer, first start from slot B, data partition writable | works |
 | Empty disk: `bootConfig` left at slot A, as after a failed start | the spare copy starts and says so |
-| Web panel installed by the installer | installs with the earlier names; checked in a copy of the system, not in a browser. Being repeated with the present ones |
+| Web panel installed by the installer | installs; checked in a copy of the built system, not in a browser |
 
 **Not tested:** a real USB stick made by the wizard, formatting in Windows, and installation with these files on a real device. An empty disk has never been tried on real hardware.
 
