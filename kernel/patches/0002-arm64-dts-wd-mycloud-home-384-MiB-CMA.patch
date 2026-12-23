@@ -1,0 +1,18 @@
+Subject: arm64: dts: rtd1295-wd-mycloud-home: reserve 384 MiB for contiguous buffers
+
+A 4K 10-bit HEVC stream needs about 360 MB of buffers. After hours of work
+ordinary memory is too fragmented for them, so the decoder failed. The area
+is "reusable": programs and the disk cache use it as ordinary memory until a
+video block asks for it, then the kernel moves them out of the way.
+---
+--- a/arch/arm64/boot/dts/realtek/rtd1295-wd-mycloud-home.dts
++++ b/arch/arm64/boot/dts/realtek/rtd1295-wd-mycloud-home.dts
+@@ -79,7 +79,7 @@
+ 		linux,cma {
+ 			compatible = "shared-dma-pool";
+ 			reusable;
+-			size = <0x02000000>;
++			size = <0x18000000>;
+ 			linux,cma-default;
+ 		};
+ 

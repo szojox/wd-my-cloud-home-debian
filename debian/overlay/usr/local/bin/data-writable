@@ -1,0 +1,10 @@
+#!/bin/sh
+# Makes the data partition writable (permanently)
+set -e
+sed -i 's#/srv/data ext4 ro,noload,#/srv/data ext4 noatime,commit=600,#' /etc/fstab
+systemctl daemon-reload; D=$(for s in smbd nmbd; do systemctl -q is-active $s && echo $s; done || true)     # only those that run now come back
+[ -z "$D" ] || systemctl stop $D
+if mountpoint -q /srv/data; then umount /srv/data || echo "something uses /srv/data: the change waits for a restart"; fi
+mountpoint -q /srv/data || mount /srv/data || echo "the data partition was not mounted"
+[ -z "$D" ] || systemctl start $D
+findmnt /srv/data

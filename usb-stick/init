@@ -1,0 +1,57 @@
+#!/bin/sh
+# NAS: small system from the USB stick. Runs in RAM only. Does NOT switch on the NAS disk (see disk-on).
+mkdir -p /dev /proc /sys /tmp /run /etc /root /log /mnt /dev/pts
+mount -t devtmpfs devtmpfs /dev 2>/dev/null
+[ -c /dev/console ] || mknod /dev/console c 5 1
+exec </dev/console >/dev/console 2>&1
+mount -t proc proc /proc; mount -t sysfs sysfs /sys; mkdir -p /dev/pts; mount -t devpts devpts /dev/pts
+say() { echo "[nas] $*"; echo "<5>nas: $*" > /dev/kmsg; }
+say "kernel $(uname -r) is running"
+
+# LED: fast blinking = kernel runs, slow = SSH ready
+led() { # period_ms
+  for c in /sys/class/pwm/pwmchip*; do [ "$(cat $c/npwm 2>/dev/null)" -gt 3 ] 2>/dev/null || continue
+    [ -d $c/pwm3 ] || echo 3 > $c/export; echo 0 > $c/pwm3/enable 2>/dev/null
+    echo $(($1*1000000)) > $c/pwm3/period; echo $(($1*500000)) > $c/pwm3/duty_cycle; echo 1 > $c/pwm3/enable; done 2>/dev/null; }
+led 200
+
+hostname nas-test; ifconfig lo 127.0.0.1 up; ip link set eth0 up
+udhcpc -i eth0 -s /etc/udhcpc.script -t 8 -T 2 -A 3 -n -q
+. /etc/rescue; ip addr add $RESCUE_ADDRESS dev eth0 2>/dev/null     # fixed address, always
+say "addresses: $(ip -4 addr show eth0 | sed -n 's/.*inet \([0-9.]*\).*/\1/p' | tr '\n' ' ')"
+
+# the host key is made at every start, so it is not in the files on the stick
+dropbearkey -t ed25519 -f /etc/dropbear/dropbear_ed25519_host_key >/dev/null 2>&1
+chmod 700 /root /root/.ssh; chmod 600 /root/.ssh/authorized_keys /etc/dropbear/*
+/sbin/dropbear -r /etc/dropbear/dropbear_ed25519_host_key -p 22 -E 2>/log/ssh.log && say "SSH works (port 22, key only)"
+led 2000
+
+# Power for the USB port, then a log on the stick
+v=$(devmem 0x9800000c) && devmem 0x9800000c 32 $((v | 0x10))
+v=$(devmem 0x9801b100) && devmem 0x9801b100 32 $((v | 0x80000))
+v=$(devmem 0x9801b110) && devmem 0x9801b110 32 $((v | 0x80000))
+for m in usb-storage uas; do insmod /lib/modules/$m.ko && say "module $m"; done
+# The stick is the one with sata.uImage. The NAS disk is off, so sd* is USB only.
+i=0; OK=; while [ $i -lt 20 ] && [ -z "$OK" ]; do
+  for P in /dev/sd?1; do [ -b "$P" ] && mount -t vfat "$P" /mnt 2>/dev/null && { [ -f /mnt/sata.uImage ] && { OK=1; break; }; umount /mnt; }; done
+  [ -n "$OK" ] || sleep 1; i=$((i+1)); done
+if [ -n "$OK" ]; then
+  mkdir -p /mnt/nas-logs
+  n=1; while [ -e /mnt/nas-logs/log$n.txt ]; do n=$((n+1)); done
+  { uname -a; date; cat /proc/uptime; ip addr; cat /proc/meminfo | head -3; cat /proc/partitions; cat /log/ssh.log; dmesg; } > /mnt/nas-logs/log$n.txt 2>&1
+  sync; say "log saved on the stick: nas-logs/log$n.txt"
+  # Full Debian from the image on the stick. A file named "no-debian" on the stick keeps us in this small system.
+  if [ -f /mnt/nas-root.img ] && [ ! -e /mnt/no-debian ]; then
+    say "starting Debian from nas-root.img"; mkdir -p /new; [ -b /dev/loop0 ] || mknod /dev/loop0 b 7 0
+    if losetup /dev/loop0 /mnt/nas-root.img && mount -t ext4 -o noatime /dev/loop0 /new && [ -x /new/usr/lib/systemd/systemd ]; then
+      mkdir -p /new/media/usb-stick; mount --move /mnt /new/media/usb-stick
+      killall dropbear led 2>/dev/null; ip addr flush dev eth0; ip link set eth0 down; umount /dev/pts 2>/dev/null
+      for d in dev proc sys; do mount --move /$d /new/$d; done
+      exec switch_root -c /dev/console /new /usr/lib/systemd/systemd
+    fi
+    say "Debian did not start, staying in the small system"
+  fi
+  umount /mnt 2>/dev/null
+else say "USB stick not found, log in RAM only"; fi
+say "ready"
+while true; do /bin/sh -i; sleep 1; done

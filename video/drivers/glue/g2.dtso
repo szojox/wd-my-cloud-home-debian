@@ -1,0 +1,20 @@
+/dts-v1/;
+/plugin/;
+/ {
+	fragment@0 {
+		target-path = "/soc@0/bus@98000000";
+		__overlay__ {
+			#address-cells = <1>;
+			#size-cells = <1>;
+			video-codec@48000 {
+				compatible = "realtek,rtd1295-vpu-g2";
+				reg = <0x48000 0x4000>;
+				interrupts = <0 55 4>;
+				interrupt-names = "g2";
+				clocks = <0xdeadbe01 29>;	/* the clock node's phandle, filled in at load */
+				clock-names = "g2";
+				resets = <0x14 15>;
+			};
+		};
+	};
+};

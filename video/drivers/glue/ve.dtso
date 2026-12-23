@@ -1,0 +1,25 @@
+/dts-v1/;
+/plugin/;
+/ {
+	fragment@0 {
+		target-path = "/soc@0/bus@98000000";
+		__overlay__ {
+			#address-cells = <1>;
+			#size-cells = <1>;
+			crt_clk: clock-controller@c {
+				compatible = "realtek,rtd1295-crt-clk";
+				reg = <0xc 0x8>;
+				#clock-cells = <1>;
+			};
+			video-codec@40000 {
+				compatible = "realtek,rtd1295-vpu";
+				reg = <0x40000 0x4000>;
+				interrupts = <0 53 4>;
+				interrupt-names = "bit";
+				clocks = <&crt_clk 12>, <&crt_clk 12>;
+				clock-names = "per", "ahb";
+				resets = <0x14 13>;	/* reset-controller@0 of the running tree, VE1 */
+			};
+		};
+	};
+};

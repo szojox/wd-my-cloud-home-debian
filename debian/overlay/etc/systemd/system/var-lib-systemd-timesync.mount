@@ -1,0 +1,10 @@
+[Unit]
+Description=Time synchronisation stamp in RAM: it woke the disk about every 34 minutes
+Before=systemd-timesyncd.service
+[Mount]
+What=tmpfs
+Where=/var/lib/systemd/timesync
+Type=tmpfs
+Options=mode=755,size=64k
+[Install]
+WantedBy=local-fs.target

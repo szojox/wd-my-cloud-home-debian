@@ -1,0 +1,20 @@
+/dts-v1/;
+/plugin/;
+/ {
+	fragment@0 {
+		target-path = "/soc@0/bus@98000000";
+		__overlay__ {
+			#address-cells = <1>;
+			#size-cells = <1>;
+			video-codec@44000 {
+				compatible = "realtek,rtd1295-wave410";
+				reg = <0x44000 0x4000>;
+				interrupts = <0 54 4>;
+				
+				clocks = <0xdeadbe01 13>;	/* the clock node's phandle, filled in at load */
+				
+				resets = <0x14 14>;
+			};
+		};
+	};
+};

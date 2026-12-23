@@ -1,0 +1,95 @@
+#!/usr/bin/env python3
+"""Applies the wizard's answers to a Debian tree that is not running yet.   configure-system <mounted system> <answers.json>
+
+Every optional part that fails (no internet, no firmware) is reported and skipped: the system stays usable without it."""
+import atexit, json, os, pathlib, re, shutil, subprocess, sys
+
+if len(sys.argv) != 3: sys.exit(__doc__)
+R, o = pathlib.Path(sys.argv[1]).resolve(), json.load(open(sys.argv[2]))
+if str(R) == '/' or not (R / 'usr/lib/systemd/systemd').exists(): sys.exit('STOP: this is not a mounted system')
+PROBLEMS = []; sys.stdout.reconfigure(line_buffering=True)
+
+# programs in the copy need these; services do not start there (policy-rc.d), and systemctl only changes files in a chroot
+def cleanup():
+    (R / 'usr/sbin/policy-rc.d').unlink(missing_ok=True)
+    for p in ('dev', 'run', 'sys', 'proc'):
+        if os.path.ismount(R / p): subprocess.run(['umount', '-l', R / p])
+atexit.register(cleanup)
+for kind, where in (('proc', 'proc'), ('sysfs', 'sys'), ('tmpfs', 'run'), ('devtmpfs', 'dev')): subprocess.run(['mount', '-t', kind, kind, R / where], check=True)
+(R / 'run/systemd/resolve').mkdir(parents=True); shutil.copy('/etc/resolv.conf', R / 'run/systemd/resolve/stub-resolv.conf')
+(R / 'usr/sbin/policy-rc.d').write_text('#!/bin/sh\nexit 101\n'); (R / 'usr/sbin/policy-rc.d').chmod(0o755)
+
+def change(path, *pairs):     # every pattern must match exactly once, otherwise the file is not what we expect
+    p = R / path; s = p.read_text()
+    for pattern, new in pairs:
+        s, n = re.subn(pattern, lambda m: new, s, flags=re.M)
+        if n < 1: sys.exit(f'STOP: {path}: nothing matches {pattern}')
+    p.write_text(s)
+
+def c(*a, text_in=None, check=True):
+    e = {'PATH': '/usr/sbin:/usr/bin:/sbin:/bin', 'LC_ALL': 'C.UTF-8', 'HOME': '/root', 'DEBIAN_FRONTEND': 'noninteractive'}
+    return subprocess.run(['chroot', str(R), *a], input=text_in, text=True, env=e, check=check, stdin=subprocess.DEVNULL if text_in is None else None).returncode
+
+def services(enable, *names): c('systemctl', '-q', 'enable' if enable else 'disable', *names, check=enable)
+
+print('name and network')
+n = o['name']; (R / 'etc/hostname').write_text(n + '\n'); change('etc/hosts', (r'^127\.0\.1\.1 .*$', f'127.0.1.1 {n}')); change('etc/samba/smb.conf', (r'^   netbios name = .*$', f'   netbios name = {n}'))
+network = 'DHCP=yes\n' if o['addressing'] == 'dhcp' else f"Address={o['address']}\nGateway={o['gateway']}\nDNS={o['dns']}\n"
+link = f"[Link]\nMTUBytes={o['mtu']}\n" if o['mtu'] != 1500 else ''
+(R / 'etc/systemd/network/10-eth0.network').write_text(f'[Match]\nName=eth0\n{link}[Network]\n{network}IPv6AcceptRA=yes\n')
+change('etc/nftables.conf', (r'ip saddr \S+ accept', f"ip saddr {o['lan']} accept"))
+
+print('time zone')
+s = o['timezone']; assert (R / 'usr/share/zoneinfo' / s).is_file(), s
+(R / 'etc/localtime').unlink(missing_ok=True); (R / 'etc/localtime').symlink_to('/usr/share/zoneinfo/' + s); (R / 'etc/timezone').write_text(s + '\n')
+
+if o['ssh_keys']:
+    print('SSH keys'); p = R / 'root/.ssh/authorized_keys'; have = p.read_text().splitlines()
+    p.write_text('\n'.join(have + [k for k in o['ssh_keys'] if k not in have]) + '\n')
+
+print('account and shares')
+conf = dict(re.findall(r'^(\w+)="?([^"\n]*)"?$', (R / 'etc/nas.conf').read_text(), re.M)); old, u = conf['ACCOUNT'], o['account']
+if u != old: c('usermod', '-l', u, old); c('groupmod', '-n', u, old); change('etc/samba/smb.conf', (r'^   valid users = .*$', f'   valid users = {u}'), (r'smbpasswd -a \S+$', f'smbpasswd -a {u}'))
+(R / 'etc/nas.conf').write_text(f"LAN=\"{o['lan']}\"\nACCOUNT=\"{u}\"\nSPINDOWN={o['spindown']}\nWRITABLE={'yes' if o['writable'] else 'no'}\n")
+if o.get('password'):
+    c('chpasswd', text_in=f"{u}:{o['password']}\n")
+    if o['samba']: c('smbpasswd', '-s', '-a', u, text_in=f"{o['password']}\n{o['password']}\n")
+services(o['samba'], 'smbd', 'nmbd')
+
+print('LED and updates')
+(R / 'etc/default/led').write_text(f"MODE=\"{o['led']}\"\n")
+services(o['updates'], 'unattended-upgrades', 'apt-daily.timer', 'apt-daily-upgrade.timer')
+
+if o['video']:
+    print('hardware video'); target = R / 'usr/lib/firmware'; target.mkdir(exist_ok=True); nas_firmware = ['python3', R / 'usr/local/sbin/nas-firmware']; have = False
+    if o.get('fw_download'):
+        have = not subprocess.run([*nas_firmware, '--download', target]).returncode
+        if not have: PROBLEMS.append('the newer codec firmware was NOT downloaded (is there internet access?). Later, on the NAS: nas-firmware --download /usr/lib/firmware && reboot')
+    if not have and o['firmware']:
+        source = pathlib.Path(o['firmware']); m = None
+        try:
+            if o['firmware'].startswith('/dev/'):     # the factory system on this disk, read-only
+                m = pathlib.Path('/run/installer/p19'); m.mkdir(parents=True, exist_ok=True); subprocess.run(['mount', '-t', 'ext4', '-o', 'ro,noload', o['firmware'], m], check=True); source = m / 'vendor/modules'
+            ready = [source / f for f in ('v4l-coda980-rtd1295.bin', 'wave410-rtd1295.bin')]
+            if all(f.is_file() for f in ready): [shutil.copy(f, target) for f in ready]
+            elif not all((source / f).is_file() for f in ('ve1.bin', 've2.bin')): raise OSError(f'no ve1.bin and ve2.bin in {source}')
+            else: subprocess.run([*nas_firmware, source, target], check=True)
+            have = True
+        except (OSError, subprocess.CalledProcessError) as e: PROBLEMS.append(f'codec firmware: {e}. See docs/07-video.md, Firmware')
+        finally:
+            if m and os.path.ismount(m): subprocess.run(['umount', m])
+    if not have: PROBLEMS.append('H.264, HEVC and MPEG are OFF until there is firmware. VP9, JPEG, the scaler and the GPU work without it')
+    services(True, 'video')
+    if o.get('film'):
+        print('Chromium for nas-film (downloads packages, a few minutes)')
+        try: c('/usr/local/sbin/install-film')
+        except subprocess.CalledProcessError: PROBLEMS.append('nas-film has no Chromium (is there internet access?). Later, on the NAS: install-film')
+
+if o['panel']:
+    print('web panel (downloads packages, a few minutes)')
+    try: c('bash', '/root/panel/install-panel')
+    except subprocess.CalledProcessError: PROBLEMS.append('the web panel was NOT installed (is there internet access?). Later, on the NAS: bash /root/panel/install-panel')
+
+saved = {k: v for k, v in o.items() if k != 'password'}; (R / 'root/installer/answers.json').write_text(json.dumps(saved, indent=1, ensure_ascii=False) + '\n')
+for x in PROBLEMS: print('WARNING:', x)
+print('settings applied')

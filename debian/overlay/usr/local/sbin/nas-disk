@@ -1,0 +1,14 @@
+#!/bin/bash
+# Once: puts THIS NAS's disk into the settings (read-only data mount, spin-down, SMART checks).
+set -euo pipefail; . /usr/local/lib/nas/disk.sh; SPINDOWN=20; WRITABLE=no; [ ! -f /etc/nas.conf ] || . /etc/nas.conf     # minutes to spin-down (0 = never), writable data
+find_disk || { echo "no SATA disk found"; exit 1; }
+[ "$(blkid -s TYPE -o value ${D}24)" = ext4 ] || { echo "partition 24 is not ext4, nothing changed"; exit 1; }
+ID=$(ls /dev/disk/by-id/ata-* | grep -v -- -part | while read -r x; do [ "$(readlink -f "$x")" = "$D" ] && echo "$x"; done | head -1)
+U=$(blkid -s UUID -o value ${D}24); mkdir -p /srv/data; O=ro,noload; [ "$WRITABLE" != yes ] || O=noatime,commit=600
+NEW=; [ "$(blkid -s LABEL -o value ${D}24)" != nas-data ] || { NEW=1; O=noatime,commit=600; }     # data partition made by install-empty, nothing old to protect
+grep -q "^UUID=$U " /etc/fstab || echo "UUID=$U /srv/data ext4 $O,nofail,x-systemd.device-timeout=300 0 0" >> /etc/fstab
+printf 'START_HD_IDLE=true\nHD_IDLE_OPTS="-i 0 -a %s -i %s -c ata"\n' "$ID" $((SPINDOWN*60)) > /etc/default/hd-idle
+echo "$ID -a -d sat -n standby,q" > /etc/smartd.conf
+touch /etc/nas-disk-done; systemctl daemon-reload; systemctl restart hd-idle smartmontools || true; mount /srv/data
+[ -z "$NEW" ] || [ "$(stat -c %u /srv/data)" != 0 ] || { chown "$ACCOUNT:" /srv/data; chmod 770 /srv/data; }     # new and empty: it belongs to the Samba account
+echo "data in /srv/data ($O)"

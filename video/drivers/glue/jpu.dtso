@@ -1,0 +1,18 @@
+/dts-v1/;
+/plugin/;
+/ {
+	fragment@0 {
+		target-path = "/soc@0/bus@98000000";
+		__overlay__ {
+			#address-cells = <1>;
+			#size-cells = <1>;
+			jpeg@3e000 {
+				compatible = "realtek,rtd1295-jpu";
+				reg = <0x3e000 0x1000>;
+				interrupts = <0 52 4>;
+				clocks = <0xdeadbe01 35>;	/* the clock node's phandle, filled in at load */
+				resets = <0xdeadbe02 1>;	/* reset-controller@4 of the running tree */
+			};
+		};
+	};
+};

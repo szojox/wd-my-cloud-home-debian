@@ -1,0 +1,19 @@
+/* NAS cards in the Overview grid. The look comes from the same PatternFly classes and variables that Cockpit uses. */
+.ct-system-overview { grid-template-columns: repeat(auto-fit, minmax(min(100%, 19rem), 1fr)) !important; }
+.nas-card { order: -1; }
+/* replaced by the "System" card; an empty health card is not needed */
+.ct-system-overview:has(.nas-card) .system-usage, .ct-system-overview .system-health:not(:has(.pf-v6-c-card__body li)) { display: none; }
+.nas-card th { width: 40%; }
+.nas-card .pf-v6-c-progress__measure { white-space: nowrap; }
+.nas-card td { font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.nas-ok { color: var(--pf-t--global--text--color--status--success--default); }
+.nas-warning { color: var(--pf-t--global--text--color--status--warning--default); }
+.nas-bad { color: var(--pf-t--global--text--color--status--danger--default); }
+.nas-field { display: block; inline-size: 100%; max-inline-size: 16rem; font: inherit; color: var(--pf-t--global--text--color--regular); background: var(--pf-t--global--background--color--control--default);
+  border: 1px solid var(--pf-t--global--border--color--default); border-radius: var(--pf-t--global--border--radius--small); padding: 4px 8px; }
+.nas-field option { color: var(--pf-t--global--text--color--regular); background: var(--pf-t--global--background--color--floating--default); }
+.nas-field:hover:not(:disabled) { border-color: var(--pf-t--global--border--color--hover); }
+.nas-card input[type=range] { display: block; inline-size: 100%; max-inline-size: 16rem; accent-color: var(--pf-t--global--color--brand--default); }
+.nas-card :is(select, input, button):focus-visible { outline: 2px solid var(--pf-t--global--color--brand--default); outline-offset: 2px; }
+.nas-card :disabled { opacity: .55; }
+.nas-card tr:has(select, input) :is(th, td) { vertical-align: middle; }

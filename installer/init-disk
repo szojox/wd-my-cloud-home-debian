@@ -1,0 +1,32 @@
+#!/bin/sh
+# NAS: start from the disk. First selects slot A for the next start (Android, or the spare Debian on a disk without Android),
+# then starts Debian.
+# Once Debian is fully up, its boot-ok service selects slot B for the next start.
+mkdir -p /dev /proc /sys /tmp /run /etc /root /log /mnt /new
+mount -t devtmpfs devtmpfs /dev 2>/dev/null; [ -c /dev/console ] || mknod /dev/console c 5 1
+exec </dev/console >/dev/console 2>&1
+mount -t proc proc /proc; mount -t sysfs sysfs /sys
+say() { echo "[nas] $*"; echo "<5>nas: $*" > /dev/kmsg; }
+S=$(cat /etc/slot 2>/dev/null || echo B); echo $S > /dev/.nas-slot
+say "slot $S, kernel $(uname -r)"; /bin/led fast
+insmod /lib/modules/phy-rtk-sata.ko
+# The SATA disk is recognised by its path, not by its letter
+i=0; D=; while [ $i -lt 60 ] && [ -z "$D" ]; do
+  for d in /sys/block/sd*; do case "$(readlink -f $d)" in */ata[0-9]*) [ -b /dev/$(basename $d)23 ] && D=/dev/$(basename $d);; esac; done; [ -n "$D" ] || sleep 1; i=$((i+1)); done
+if [ -n "$D" ]; then
+  say "disk $D after ${i}s"
+  if mount -t vfat -o sync ${D}18 /mnt; then
+    W='0:F:0:;'; [ -f /mnt/no-android ] && W='2:A:1:;'
+    if [ -f /mnt/bootConfig ]; then printf '%s\n' "$W" | dd of=/mnt/bootConfig conv=notrunc 2>/dev/null; sync; say "bootConfig: $(cat /mnt/bootConfig)"; fi; umount /mnt; fi
+  if blkid ${D}23 | grep -q 'LABEL="nas-root"' && { e2fsck -p ${D}23 2>/dev/null; mount -t ext4 -o noatime ${D}23 /new; } && [ -x /new/usr/lib/systemd/systemd ]; then
+    killall led 2>/dev/null; for d in dev proc sys; do mount --move /$d /new/$d; done
+    exec switch_root -c /dev/console /new /usr/lib/systemd/systemd
+  fi
+  say "Debian on ${D}23 did not start"
+else say "disk not found"; fi
+# Rescue over the network: key-only SSH. The next power-on uses slot A.
+mkdir -p /dev/pts; mount -t devpts devpts /dev/pts; hostname nas-rescue; ifconfig lo 127.0.0.1 up; ip link set eth0 up
+udhcpc -i eth0 -s /etc/udhcpc.script -t 8 -T 2 -A 3 -n -q; . /etc/rescue; ip addr add $RESCUE_ADDRESS dev eth0
+dropbearkey -t ed25519 -f /etc/dropbear/dropbear_ed25519_host_key >/dev/null 2>&1; chmod 700 /root /root/.ssh; chmod 600 /root/.ssh/authorized_keys /etc/dropbear/*
+/sbin/dropbear -r /etc/dropbear/dropbear_ed25519_host_key -p 22; /bin/led sos; say "rescue: ssh root@${RESCUE_ADDRESS%/*}"
+while true; do /bin/sh -i; sleep 1; done

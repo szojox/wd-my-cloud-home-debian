@@ -1,0 +1,52 @@
+#!/bin/sh
+# NAS LED control. Usage: led <mode> [brightness 0-255 | address for vpn]
+L=/sys/class/leds/white:sys; PF=/run/led.pid; ME=$0
+# The NAS disk is the one on SATA. The letter sda/sdb depends on whether a USB stick is plugged in.
+find_disk() { for d in /sys/block/sd*; do case "$(readlink -f $d)" in */ata[0-9]*) basename $d; return;; esac; done; echo sda; }
+level() { echo "$1" > $L/brightness; }
+trig() { echo "$1" > $L/trigger; }
+stop() { [ -f $PF ] && kill "$(cat $PF)" 2>/dev/null; rm -f $PF; trig none; }
+background() { "$ME" "_$1" "$2" </dev/null >/dev/null 2>&1 & echo $! > $PF; }
+flash() { level ${2:-160}; sleep $1; level 0; }
+case "$1" in
+  off)       stop; level 0 ;;
+  night)     stop; level 2 ;;
+  dim)       stop; level 20 ;;
+  on)        stop; level "${2:-255}" ;;
+  heartbeat) stop; level 0; trig heartbeat ;;
+  disk)      stop; trig disk-activity ;;                       # flash on disk activity
+  slow)      stop; trig timer; echo 1000 > $L/delay_on; echo 1000 > $L/delay_off ;;
+  fast)      stop; trig timer; echo 100 > $L/delay_on; echo 100 > $L/delay_off ;;
+  spark)     stop; trig timer; echo 30 > $L/delay_on; echo 4970 > $L/delay_off ;;  # short flash every 5 s
+  breathe|double|sos|temp|vpn|auto|platter) stop; background "$1" "$2" ;;
+  _breathe)  while :; do for j in 1 2 4 7 12 20 32 48 70 95 125 95 70 48 32 20 12 7 4 2; do level $j; sleep 0.09; done; level 0; sleep 0.6; done ;;
+  _double)   while :; do flash 0.08; sleep 0.15; flash 0.08; sleep 2; done ;;
+  _sos)      while :; do for t in 0.15 0.15 0.15 0.45 0.45 0.45 0.15 0.15 0.15; do flash $t 255; sleep 0.15; done; sleep 2; done ;;
+  _temp)     # number of flashes: 1 = below 60, 2 = 60-69, 3 = 70-79, 4 = 80+ degrees C
+             while :; do t=$(($(cat /sys/class/thermal/thermal_zone0/temp)/1000)); n=1; [ $t -ge 60 ] && n=2; [ $t -ge 70 ] && n=3; [ $t -ge 80 ] && n=4
+               while [ $n -gt 0 ]; do flash 0.15; sleep 0.25; n=$((n-1)); done; sleep 4; done ;;
+  _vpn)      # dim light = the given address answers, double flash = no answer
+             while :; do if ping -c 1 -W 3 "${2:?address needed}" >/dev/null 2>&1; then level 10; sleep 30; else flash 0.1; sleep 0.15; flash 0.1; sleep 3; fi; done ;;
+  _auto)     # off from 22:00 to 7:00, dim during the day, SOS at any time from 80 degrees C
+             while :; do h=$(date +%H); h=${h#0}; t=$(($(cat /sys/class/thermal/thermal_zone0/temp)/1000))
+               if [ $t -ge 80 ]; then for x in 0.15 0.15 0.15 0.45 0.45 0.45 0.15 0.15 0.15; do flash $x 255; sleep 0.15; done; sleep 2
+               elif [ $h -ge 22 ] || [ $h -lt 7 ]; then level 0; sleep 30; else level 20; sleep 30; fi; done ;;
+  _platter)  # 0-50% = platter (stopped / spinning up / spinning), 50-100% = flashes: bright for reads, dimmer for writes
+             M=${2:-255}; P=$((M/2)); D=${DISK:-$(find_disk)}; S=/sys/block/$D/stat; T=/sys/block/$D/inflight; o=0; w=0; n=0; kr=0; x=0; k=0; b=-1
+             [ -r $S ] || { level 0; exit 1; }
+             # position x: 0-1000 (0 = stopped, 1000 = full speed); one step about every 0.05 s
+             hdparm -C /dev/$D 2>/dev/null | grep -q standby || { kr=1; x=1000; }
+             read a1 a2 or a4 a5 a6 ow rest < $S
+             while :; do
+               read a1 a2 r a4 a5 a6 z a8 rest < $S; read i1 i2 < $T; inf=$((i1+i2)); dr=$((r-or)); dz=$((z-ow)); or=$r; ow=$z
+               if [ $dr -gt 0 ] || [ $dz -gt 0 ] || [ $inf -gt 0 ]; then kr=1; n=0; else n=$((n+1)); fi
+               # a spinning idle disk is asked about every 3 s (this does not wake it). A sleeping one is not asked: a waiting read tells us it spins up
+               if [ $kr = 1 ] && [ $n -ge 60 ]; then n=0; if hdparm -C /dev/$D 2>/dev/null | grep -q standby; then kr=0; else kr=1; fi; fi
+               if [ $kr = 1 ]; then x=$((x+11)); [ $x -gt 1000 ] && x=1000; else x=$((x-7)); [ $x -lt 0 ] && x=0; fi
+               j=$((P*x/1000*x/1000)); k=$((1-k))
+               if [ $k = 1 ]; then if [ $dr -gt 0 ]; then j=$M; elif [ $dz -gt 0 ]; then j=$((M*3/4)); fi; fi
+               [ $j = $b ] || { level $j; b=$j; }
+               if [ $x = 0 ] && [ $kr = 0 ]; then sleep 0.25; n=$((n+4)); else sleep 0.05; fi
+             done ;;
+  *) echo "modes: off night dim on [0-255] heartbeat disk slow fast spark breathe double sos temp vpn [address] auto platter [max brightness]"; exit 1 ;;
+esac

@@ -1,0 +1,10 @@
+[Unit]
+Description=Debian started correctly: use it for the next start too
+After=ssh.service network-online.target
+Wants=network-online.target
+[Service]
+Type=oneshot
+ExecStartPre=/usr/bin/sleep 20
+ExecStart=/usr/local/bin/keep-debian
+[Install]
+WantedBy=multi-user.target

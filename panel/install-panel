@@ -1,0 +1,23 @@
+#!/bin/bash
+# Optional web panel: Cockpit, file browser, Samba shares and the NAS cards. Run on the NAS as root, once Debian runs from the disk.
+set -euo pipefail; cd "$(dirname "$0")"; export DEBIAN_FRONTEND=noninteractive; . /etc/nas.conf     # LAN, ACCOUNT from the build
+V=4.6.4; CHECKSUM=9f17f3abed5349ac568a3f8bc9c563f2aeaee21f3f6d50745b0f183691a2add9; F=/var/tmp/cockpit-file-sharing.deb
+curl -fsSLo $F https://github.com/45Drives/cockpit-file-sharing/releases/download/v$V/cockpit-file-sharing_$V-1trixie_all.deb; echo "$CHECKSUM  $F" | sha256sum -c --quiet
+# the plugin package requires NFS, but it is not used here: never start it
+systemctl -q mask nfs-server.service nfs-kernel-server.service rpcbind.service rpcbind.socket nfs-blkmap.service rpc-statd.service nfs-idmapd.service nfs-mountd.service nfsdcld.service 2>/dev/null || true
+# the panel answers only to the home network
+mkdir -p /etc/systemd/system/cockpit.socket.d; printf '[Socket]\nIPAddressDeny=any\nIPAddressAllow=localhost %s\n' "$LAN" > /etc/systemd/system/cockpit.socket.d/access.conf
+echo 'deb https://deb.debian.org/debian trixie-backports main' > /etc/apt/sources.list.d/backports.list     # only for cockpit-files
+apt-get -q update; apt-get -qy install --no-install-recommends sudo cockpit-ws cockpit-bridge cockpit-system $F </dev/null; apt-get -qy install --no-install-recommends -t trixie-backports cockpit-files </dev/null; apt-get clean; rm -f $F
+# shares move to the Samba registry: the panel reads and writes them there
+if ! grep -q 'include = registry' /etc/samba/smb.conf; then
+  P=/etc/samba/smb.conf.before-cockpit; cp /etc/samba/smb.conf $P; for s in $(sed -n 's/^\[\(.*\)\]$/\1/p' $P | grep -vx global); do net conf delshare "$s" 2>/dev/null || true; net conf import $P "$s"; done
+  awk '/^\[/{g=($0=="[global]")} g' $P | grep -v '^#' > /etc/samba/smb.conf; printf '   # shares are in the Samba registry (Cockpit, or: net conf list)\n   include = registry\n' >> /etc/samba/smb.conf
+  testparm -s >/dev/null 2>&1 && net conf list | grep -q '^\[' || { cp $P /etc/samba/smb.conf; echo "Samba settings did not convert, the old file is back" >&2; exit 1; }; smbcontrol all reload-config 2>/dev/null || true
+fi
+install -m755 nas-panel nas-overview /usr/local/sbin/; mkdir -p /usr/local/share/cockpit/nas; install -m644 nas/* /usr/local/share/cockpit/nas/
+echo 'DPkg::Post-Invoke { "[ ! -x /usr/local/sbin/nas-overview ] || /usr/local/sbin/nas-overview || true"; };' > /etc/apt/apt.conf.d/95nas-panel; /usr/local/sbin/nas-overview
+# Cockpit does not let root in: the Samba account gets a home directory, a shell and sudo
+mkdir -p "/home/$ACCOUNT"; chown "$ACCOUNT:" "/home/$ACCOUNT"; chmod 700 "/home/$ACCOUNT"; usermod -d "/home/$ACCOUNT" -s /bin/bash -aG sudo "$ACCOUNT"
+systemctl daemon-reload; systemctl -q enable cockpit.socket; systemctl restart cockpit.socket
+echo "PANEL READY: set a password with: passwd $ACCOUNT   then open https://$(hostname -I | cut -d' ' -f1):9090"

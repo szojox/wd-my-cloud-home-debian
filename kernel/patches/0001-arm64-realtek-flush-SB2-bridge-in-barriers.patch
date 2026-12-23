@@ -1,0 +1,124 @@
+Subject: arm64: realtek: flush the RTD129x SB2 bus bridge in memory barriers
+
+The SB2 bridge can still hold CPU writes to memory when a later register
+write has already reached a device. The SATA controller then reads a stale
+command and returns (or writes) the wrong sector. Seen under load from the
+video blocks: 64 wrong reads in about 580 000; none in over a million with
+this change. The vendor kernel does the same in every wmb()
+(CONFIG_RTK_RBUS_BARRIER).
+
+In 6.18 writel() uses dma_wmb(), not wmb(), so asm/io.h is changed too.
+---
+--- a/arch/arm64/Kconfig.platforms
++++ b/arch/arm64/Kconfig.platforms
+@@ -326,6 +326,14 @@
+ 	  This enables support for the ARMv8 based Realtek chipsets,
+ 	  like the RTD1295.
+ 
++config RTK_RBUS_BARRIER
++	bool "Flush the RTD129x SB2 bus bridge in memory barriers"
++	depends on ARCH_REALTEK
++	default y
++	help
++	  Without it devices (SATA, for example) can read stale commands
++	  from memory while the bus is busy, and transfer wrong sectors.
++
+ config ARCH_RTD129x
+ 	bool "Realtek RTD129x SoC sub-family"
+ 	depends on ARCH_REALTEK
+--- a/arch/arm64/include/asm/barrier.h
++++ b/arch/arm64/include/asm/barrier.h
+@@ -60,9 +60,15 @@
+ #define pmr_sync()	do {} while (0)
+ #endif
+ 
++#ifdef CONFIG_RTK_RBUS_BARRIER
++extern void rtk_bus_sync(void);	/* dsb(st) + flush of the SB2 bus bridge */
++#define __mb()		do { dsb(sy); rtk_bus_sync(); } while (0)
++#define __wmb()		rtk_bus_sync()
++#else
+ #define __mb()		dsb(sy)
+-#define __rmb()		dsb(ld)
+ #define __wmb()		dsb(st)
++#endif
++#define __rmb()		dsb(ld)
+ 
+ #define __dma_mb()	dmb(osh)
+ #define __dma_rmb()	dmb(oshld)
+--- a/arch/arm64/include/asm/io.h
++++ b/arch/arm64/include/asm/io.h
+@@ -113,14 +113,22 @@
+ 		     : "memory");					\
+ })
+ 
++#ifdef CONFIG_RTK_RBUS_BARRIER
++#define __io_bw()		rtk_bus_sync()
++#else
+ #define __io_bw()		dma_wmb()
++#endif
+ #define __io_br(v)
+ #define __io_aw(v)
+ 
+ /* arm64-specific, don't use in portable drivers */
+ #define __iormb(v)		__io_ar(v)
+ #define __iowmb()		__io_bw()
++#ifdef CONFIG_RTK_RBUS_BARRIER
++#define __iomb()		mb()
++#else
+ #define __iomb()		dma_mb()
++#endif
+ 
+ /*
+  *  I/O port access primitives.
+--- a/arch/arm64/mm/Makefile
++++ b/arch/arm64/mm/Makefile
+@@ -4,6 +4,7 @@
+ 				   ioremap.o mmap.o pgd.o mem_encrypt.o mmu.o \
+ 				   context.o proc.o pageattr.o fixmap.o
+ obj-$(CONFIG_ARM64_CONTPTE)	+= contpte.o
++obj-$(CONFIG_RTK_RBUS_BARRIER)	+= rtk-bus-sync.o
+ obj-$(CONFIG_HUGETLB_PAGE)	+= hugetlbpage.o
+ obj-$(CONFIG_PTDUMP)		+= ptdump.o
+ obj-$(CONFIG_PTDUMP_DEBUGFS)	+= ptdump_debugfs.o
+--- a/arch/arm64/mm/rtk-bus-sync.c
++++ b/arch/arm64/mm/rtk-bus-sync.c
+@@ -0,0 +1,39 @@
++// SPDX-License-Identifier: GPL-2.0
++/*
++ * RTD129x: the SB2 bus bridge can still hold CPU writes to memory when a later register write has already reached a
++ * device, so the device may read stale commands or data. Writing to this SB2 register flushes the bridge. It is done
++ * in mb(), wmb() and before every writel() (see asm/barrier.h and asm/io.h), like in the vendor kernel.
++ */
++#include <linux/init.h>
++#include <linux/io.h>
++#include <linux/kprobes.h>
++#include <linux/of.h>
++
++#define SB2_SYNC_REG	0x9801a020
++
++static void __iomem *sb2_sync __ro_after_init;
++
++void notrace rtk_bus_sync(void)
++{
++	void __iomem *reg = sb2_sync;
++
++	dsb(st);
++	if (reg) {
++		__raw_writel(0x1234, reg);
++		dsb(st);
++	}
++}
++EXPORT_SYMBOL(rtk_bus_sync);
++NOKPROBE_SYMBOL(rtk_bus_sync);
++
++static int __init rtk_bus_sync_init(void)
++{
++	if (!of_machine_is_compatible("realtek,rtd1295"))
++		return 0;
++	sb2_sync = ioremap(SB2_SYNC_REG, 4);
++	if (!sb2_sync)
++		return -ENOMEM;
++	pr_info("RTD129x: memory barriers flush the SB2 bus bridge\n");
++	return 0;
++}
++early_initcall(rtk_bus_sync_init);

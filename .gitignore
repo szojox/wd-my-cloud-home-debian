@@ -1,0 +1,10 @@
+# settings and build results: they hold your addresses, keys and partition backups
+/settings.sh
+/build/
+*.img
+*.bin
+!/video/firmware/*.bin
+*.ko
+*.o
+*.dtb
+*.dtbo

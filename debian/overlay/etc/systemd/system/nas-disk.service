@@ -1,0 +1,10 @@
+[Unit]
+Description=Settings for this NAS's own disk (once)
+ConditionPathExists=!/etc/nas-disk-done
+After=systemd-udev-settle.service local-fs.target
+Wants=systemd-udev-settle.service
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/nas-disk
+[Install]
+WantedBy=multi-user.target

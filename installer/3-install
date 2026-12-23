@@ -1,0 +1,29 @@
+#!/bin/bash
+# Step 3: installs the Debian running from the stick on the NAS disk (partition 23), booting from slot B.
+# Without a parameter it only checks. It writes only with --yes. Second parameter: backup directory from step 1.
+set -euo pipefail; cd "$(dirname "$0")"; . ./common.sh; K=${2:-/media/usb-stick/nas-backup}
+sha256sum -c --quiet SHA256SUMS TABLE.sha256 || die "installer files are damaged (did you run step 2?)"
+(cd "$K" && sha256sum -c --quiet SHA256SUMS) || die "no good backup from step 1"; . "$K/nas.conf"
+find_disk; check_layout; [ "$(blkid -s UUID -o value ${D}24)" = "$DATA_UUID" ] || die "the data partition is not the one in the backup"
+from_stick
+[ "$(md 1)" = $MD_P1 ] && [ "$(md 4)" = $MD_P4 ] && [ "$(md 6)" = $MD_P6 ] && [ "$(md 8)" = $MD_P8 ] || die "partitions 1/4/6/8 have changed since the backup"
+cmp -s ${D}8 <(head -c 33554432 /dev/zero) || die "slot B is not empty (partition 8), this is not the factory state"
+{ [ "$(blkid -s TYPE -o value ${D}23)" = swap ] || [ "$(blkid -s LABEL -o value ${D}23)" = nas-root ]; } || die "partition 23 is neither Android swap nor an earlier installation attempt"
+! grep -q "^${D}23 " /proc/swaps || die "swap on partition 23 is in use"; not_mounted 1 4 6 8 18 23
+system_size; smart
+cat <<X
+This WILL BE WRITTEN (Android loses its swap and works without it):
+  ${D}23  2 GB, former Android swap   -> Debian (${U} MB)
+  ${D}8   empty slot B                -> kernel
+  ${D}6   slot B hardware description -> new
+  ${D}4   slot B initramfs            -> new
+  ${D}1   boot table                  -> slot B entries
+  ${D}18  bootConfig                  -> 2:B:1:; (last)
+NOT TOUCHED: ${D}24 (data), Android in slot A, the boot loader on the board.
+X
+[ "${1:-}" = --yes ] || { echo "CHECK OK, nothing written. To install: $0 --yes"; exit 0; }
+echo "[1/4] system on ${D}23"; copy_system
+echo "[2/4] slot B"; write_part kernel-b.img 8; write_part dtb-b.img 6; write_part initramfs-disk.img 4
+echo "[3/4] boot table"; write_part fw_table-b.bin 1
+echo "[4/4] selecting slot B"; boot '2:B:1:;'; sync
+echo "DONE. Now: reboot (without the Reset button; you can remove the stick)"

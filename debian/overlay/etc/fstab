@@ -1,0 +1,3 @@
+LABEL=nas-root / ext4 noatime,commit=600,errors=remount-ro 0 1
+tmpfs /tmp tmpfs nosuid,nodev,size=128M 0 0
+# nas-disk adds the data partition here (read-only). To make it writable: data-writable

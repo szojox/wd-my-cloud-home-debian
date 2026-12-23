@@ -1,0 +1,35 @@
+#!/bin/bash
+# Instead of steps 1-3, for a disk WITHOUT the factory system: a new or used disk in a bare board. ERASES THE WHOLE DISK.
+#   ./install-empty                       checks only, lists what is on the disk
+#   ./install-empty --erase <serial no.>  erases that disk and installs Debian in both boot slots, the rest becomes the data partition
+#   ./install-empty --system <serial no.> disk made earlier with --erase: reinstalls the system, KEEPS the data partition
+# The boot table is written last. Until then the boot loader starts from the USB stick by itself.
+set -euo pipefail; cd "$(dirname "$0")"; . ./common.sh; MODE=${1:-}; SN=${2:-}
+sha256sum -c --quiet SHA256SUMS || die "installer files are damaged"
+from_stick; find_disk empty; B=${TEST_WHOLE_DISK:-$D}; S=$(blockdev --getsz $B); NR=${TEST_SERIAL:-$(lsblk -dno SERIAL $B | tr -d ' ')}
+[ -n "$NR" ] || die "the disk has no serial number"; [ "$(blockdev --getss $B)" = 512 ] || die "this disk has 4096-byte sectors (4Kn), the boot loader cannot use it"
+[ "$S" -ge 31250000 ] || die "the disk is too small, at least 16 GB is needed"
+OURS=; if [ "$(dd if=$B bs=512 skip=34 count=1 status=none | head -c 8 | tr -d '\0')" = VERONA__ ]; then
+  [ -b ${D}24 ] && no_android || die "this disk has the factory system (Android). Use 1-backup, 2-prepare and 3-install, they keep it and your data"; OURS=1; fi
+[ "$(findmnt -no SOURCE /srv/data || true)" != ${D}24 ] || umount /srv/data
+! lsblk -nro MOUNTPOINTS $B | grep -q . || die "something on this disk is mounted or used as swap"; [ -z "$(lsblk -nro TYPE $B | grep -vE '^(disk|part|loop)$' || true)" ] || die "RAID, LVM or encryption is active on this disk"
+system_size; smart
+echo "Disk: $(lsblk -dno MODEL $B | xargs) serial $NR, $((S/1953125)) GB"; Z=$(lsblk -nro NAME,SIZE,FSTYPE,LABEL $B | tail -n +2); [ -n "$Z" ] && echo "On it now:" && echo "$Z" | sed 's/^/  /' || echo "No partitions on it."
+if [ -z "$MODE" ]; then echo "CHECK OK, nothing written."; echo "To ERASE THIS DISK and install: $0 --erase $NR"; [ -z "$OURS" ] || echo "To reinstall the system and KEEP the data: $0 --system $NR"; exit 0; fi
+case "$MODE" in --erase) ;; --system) [ -n "$OURS" ] || die "--system needs a disk made earlier with --erase";; *) die "unknown parameter $MODE";; esac
+[ "$SN" = "$NR" ] || die "the serial number does not match this disk ($NR)"
+W=$(mktemp -d); python3 slotb.py --empty . $W; python3 gpt.py $S $W
+exec 9<$B; flock -x 9     # udev leaves a locked disk alone. Without this it re-reads the partitions after every write and they vanish for a moment
+echo "[1/5] switching off the old boot table"
+[ "$MODE" = --erase ] && dd if=/dev/zero of=$B bs=512 seek=34 count=2014 conv=notrunc,fsync status=none || dd if=/dev/zero of=${D}1 bs=512 count=2014 conv=fsync status=none
+if [ "$MODE" = --erase ]; then
+  echo "[2/5] partition table for $((S/1953125)) GB"; wipefs -qaf $B; dd if=$W/gpt-start.bin of=$B bs=512 conv=notrunc,fsync status=none; dd if=$W/gpt-end.bin of=$B bs=512 seek=$((S-1)) conv=notrunc,fsync status=none
+  blockdev --rereadpt $B; for i in $(seq 1 20); do [ -b ${D}24 ] && break; sleep 0.5; done; check_layout; cmp $W/gpt-start.bin <(head -c 17408 $B) && cmp $W/gpt-end.bin <(dd if=$B bs=512 skip=$((S-1)) status=none) || die "the partition table reads back different"
+  for p in $(seq 2 24); do wipefs -qaf $D$p; done
+  mkfs.vfat -F 32 -s 1 -n CONFIG ${D}18 >/dev/null; mkfs.ext4 -q -F -L nas-data -m 0 ${D}24; [ "$(e2label ${D}24)" = nas-data ]
+else echo "[2/5] partition table and data stay"; check_layout; [ "$(e2label ${D}24)" = nas-data ] || die "partition 24 is not the data partition made by this installer"; fi
+M=$(mktemp -d); mount -t vfat -o sync ${D}18 $M; printf '2:B:1:;\n' > $M/bootConfig; echo yes > $M/no-android; umount $M; rmdir $M; [ "$(read_boot)" = '2:B:1:;' ] && no_android || die "partition 18 was not written"
+echo "[3/5] system on ${D}23"; copy_system
+echo "[4/5] both boot slots"; write_part kernel-b.img 2; write_part dtb-b.img 5; write_part initramfs-a.img 3; write_part kernel-b.img 8; write_part dtb-b.img 6; write_part initramfs-disk.img 4
+echo "[5/5] boot table"; write_part $W/fw_table-b.bin 1; rm -r $W; sync
+echo "DONE. Now: reboot (without the Reset button; you can remove the stick)"

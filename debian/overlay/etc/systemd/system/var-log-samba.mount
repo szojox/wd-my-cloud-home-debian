@@ -1,0 +1,10 @@
+[Unit]
+Description=Samba logs in RAM: nmbd writes there on every change in the network neighbourhood
+Before=smbd.service nmbd.service
+[Mount]
+What=tmpfs
+Where=/var/log/samba
+Type=tmpfs
+Options=mode=755,size=16M
+[Install]
+WantedBy=local-fs.target

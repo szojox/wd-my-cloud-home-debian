@@ -1,0 +1,9 @@
+#!/bin/sh
+# Adds the NAS cards to Cockpit's Overview page. The original in /usr/share stays untouched:
+# /usr/local gets a copy made of links and a changed index.html. apt refreshes it after Cockpit updates.
+set -e; O=/usr/share/cockpit/systemd; C=/usr/local/share/cockpit/systemd; N=$C.new
+rm -rf $N; if [ ! -f $O/index.html ] || ! grep -q '<div class="ct-page-fill" id="overview">' $O/index.html; then rm -rf $C; echo "unknown page layout, keeping the original Overview"; exit 0; fi
+mkdir -p $N; for f in $O/*; do ln -s "$f" $N/; done; rm $N/index.html $N/manifest.json
+sed -e 's#</head>#  <link rel="stylesheet" href="../nas/nas.css" />\n  <script src="../nas/nas.js" defer></script>\n</head>#' $O/index.html > $N/index.html
+python3 -c 'import json,sys; m=json.load(open(sys.argv[1])); m["priority"]=5; json.dump(m,open(sys.argv[2],"w"))' $O/manifest.json $N/manifest.json
+rm -rf $C; mv $N $C

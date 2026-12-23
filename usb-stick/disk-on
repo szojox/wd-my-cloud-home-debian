@@ -1,0 +1,6 @@
+#!/bin/sh
+# The small system on the stick leaves the disk alone. This command switches it on and mounts the data READ-ONLY in /data.
+insmod /lib/modules/phy-rtk-sata.ko; sleep 12
+for d in /sys/block/sd*; do n=$(basename $d); [ -e $d/${n}24 ] || continue
+  blockdev --setro /dev/$n; for p in $d/$n[0-9]*; do blockdev --setro /dev/$(basename $p); done
+  mkdir -p /data; mount -t ext4 -o ro,noload /dev/${n}24 /data && echo "data in /data, read-only"; done; cat /proc/partitions

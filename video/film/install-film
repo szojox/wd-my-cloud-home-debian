@@ -1,0 +1,6 @@
+#!/bin/bash
+# On the NAS: the packages that nas-film needs, Chromium without a window and the driver of the Mali GPU. About 0.6 GB on the system partition.
+[ "$(id -u)" = 0 ] || { echo "run this as root"; exit 1; }
+W=$(df -m --output=avail / | tail -1); [ "$W" -ge 750 ] || dpkg -s chromium-headless-shell >/dev/null 2>&1 || { echo "STOP: only $W MB free on the system partition, 750 needed"; exit 1; }
+apt-get -q update && DEBIAN_FRONTEND=noninteractive apt-get -qy install --no-install-recommends chromium-headless-shell libegl1 libegl-mesa0 libgles2 libgbm1 libgl1-mesa-dri </dev/null; k=$?; apt-get clean
+[ $k = 0 ] && echo "ready: nas-film <page> <out.mp4>"; exit $k

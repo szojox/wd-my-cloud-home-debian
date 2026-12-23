@@ -1,0 +1,67 @@
+#!/usr/bin/python3
+"""NAS state and control for the Cockpit cards. nas-panel state | led MODE [0-255] | sleep (spin down now) | spindown MINUTES
+
+The VPN card appears when Tailscale is installed or /etc/default/nas-panel has PING=<address to check>."""
+import glob, json, os, re, subprocess, sys, time
+LED = '/sys/class/leds/white:sys/brightness'
+MODES = 'platter disk breathe heartbeat double spark slow fast sos temp vpn auto on dim night off'.split()
+def run(*a, t=6):
+    try: return subprocess.run(a, capture_output=True, text=True, timeout=t).stdout
+    except Exception: return ''
+def rd(p, d=''):
+    try: return open(p).read().strip()
+    except OSError: return d
+def disk():
+    for p in glob.glob('/sys/block/sd*'):  # the NAS disk is the one on SATA, whatever its letter
+        if re.search(r'/ata\d', os.path.realpath(p)): return '/dev/' + os.path.basename(p)
+def set_value(path, key, value):
+    lines = [l for l in rd(path).splitlines() if not l.startswith(key + '=')] + [f'{key}="{value}"']
+    tmp = path + '.new'
+    with open(tmp, 'w') as f: f.write('\n'.join(lines) + '\n')
+    os.chmod(tmp, 0o644); os.replace(tmp, path)
+def smart(d, spinning):
+    c = '/run/nas-panel-smart.json'
+    try: old = json.load(open(c))
+    except Exception: old = {}
+    if not spinning or time.time() - old.get('time', 0) < 900: return old
+    try:
+        j = json.loads(run('smartctl', '-n', 'standby', '-d', 'sat', '-j', '-H', '-A', d))
+        at = {a['id']: a['raw']['value'] for a in j['ata_smart_attributes']['table']}
+        n = {'time': time.time(), 'healthy': j['smart_status']['passed'], 'temp': j['temperature']['current'], 'hours': j['power_on_time']['hours'], 'bad_sectors': at.get(5, 0) + at.get(197, 0) + at.get(198, 0)}
+        json.dump(n, open(c, 'w')); return n
+    except Exception: return old
+def space(p):
+    s = os.statvfs(p); return {'total': s.f_blocks * s.f_frsize, 'free': s.f_bavail * s.f_frsize}
+def state():
+    d = disk(); root = os.geteuid() == 0; o = {'root': root, 'modes': MODES}
+    m = {l.split(':')[0]: int(l.split()[1]) * 1024 for l in rd('/proc/meminfo').splitlines()}
+    o['system'] = {'temp': int(rd('/sys/class/thermal/thermal_zone0/temp', '0')) / 1000, 'mhz': int(rd('/sys/devices/system/cpu/cpu0/cpufreq/scaling_cur_freq', '0')) // 1000,
+        'load': float(rd('/proc/loadavg', '0').split()[0]), 'ram': m['MemTotal'], 'ramFree': m['MemAvailable'], 'uptime': float(rd('/proc/uptime', '0').split()[0])}
+    o['space'] = {'system': space('/'), 'data': space('/srv/data') if os.path.ismount('/srv/data') else None}
+    if root and d:
+        spinning = 'standby' not in run('hdparm', '-C', d); i = re.search(r'-a \S+ -i (\d+)', rd('/etc/default/hd-idle'))
+        o['disk'] = {'spinning': spinning, 'minutes': int(i.group(1)) // 60 if i else 0, 'smart': smart(d, spinning)}
+    t = re.search(r'^MODE="?([a-z]+)\s*(\d*)', rd('/etc/default/led'), re.M)
+    o['led'] = {'mode': t.group(1) if t else 'platter', 'brightness': int(t.group(2)) if t and t.group(2) else 255, 'now': int(rd(LED, '0'))}
+    a = re.search(r'^PING=([\w.:-]+)', rd('/etc/default/nas-panel'), re.M); o['vpn'] = {'address': a.group(1), 'ms': None} if a else {}
+    if a:
+        p = re.search(r'time=([\d.]+)', run('ping', '-n', '-c', '1', '-W', '2', a.group(1))); o['vpn']['ms'] = float(p.group(1)) if p else None
+    try:
+        j = json.loads(run('tailscale', 'status', '--json')); o['vpn'].update(state=j['BackendState'], ip=j['Self']['TailscaleIPs'][0], devices=sum(1 for x in (j.get('Peer') or {}).values() if x.get('Online')))
+    except Exception: pass
+    if root:
+        try: o['samba'] = sorted({(x['username'], x['remote_machine']) for x in json.loads(run('smbstatus', '--json', '-p'))['sessions'].values()})
+        except Exception: o['samba'] = []
+    print(json.dumps(o))
+def main(a):
+    if not a or a[0] == 'state': return state()
+    if a[0] == 'led' and len(a) in (2, 3) and a[1] in MODES and (len(a) == 2 or (a[2].isdigit() and int(a[2]) <= 255)):
+        set_value('/etc/default/led', 'MODE', ' '.join(a[1:]) if a[1] in ('on', 'platter') else a[1]); return subprocess.run(['systemctl', 'restart', 'led'], check=True)
+    if a == ['sleep']: os.sync(); return subprocess.run(['hdparm', '-y', disk()], check=True, stdout=subprocess.DEVNULL)
+    if a[0] == 'spindown' and len(a) == 2 and a[1].isdigit() and (int(a[1]) == 0 or 5 <= int(a[1]) <= 240):
+        s = rd('/etc/default/hd-idle'); n = re.sub(r'(-a \S+ -i )\d+', lambda x: x.group(1) + str(int(a[1]) * 60), s)
+        if n != s:
+            with open('/etc/default/hd-idle', 'w') as f: f.write(n + '\n')
+        return subprocess.run(['systemctl', 'restart', 'hd-idle'], check=True)
+    sys.exit(__doc__)
+main(sys.argv[1:])

@@ -1,0 +1,6 @@
+#!/bin/sh
+# Every minute: flushes pending writes, but only if the disk is spinning anyway. Never wakes a sleeping one.
+# Also logs in RAM when the disk falls asleep and wakes up: /run/disk-sleep.log
+. /usr/local/lib/nas/disk.sh; find_disk || exit 0
+if hdparm -C "$D" 2>/dev/null | grep -q standby; then s=asleep; else s=spinning; sync; fi
+[ "$(cat /run/disk-state 2>/dev/null)" = $s ] || { echo "$(date '+%F %T') $s" >> /run/disk-sleep.log; echo $s > /run/disk-state; }

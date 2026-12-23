@@ -1,0 +1,5 @@
+#!/bin/bash
+# Step 2: boot table with slot B entries, calculated from the backup of YOUR disk. Writes nothing to the NAS disk.
+set -euo pipefail; cd "$(dirname "$0")"; . ./common.sh; K=${1:-/media/usb-stick/nas-backup}
+(cd "$K" && sha256sum -c --quiet SHA256SUMS) || die "damaged backup"; sha256sum -c --quiet SHA256SUMS || die "installer files are damaged"
+python3 slotb.py "$K" . .; sha256sum fw_table-b.bin > TABLE.sha256; echo "READY: fw_table-b.bin"

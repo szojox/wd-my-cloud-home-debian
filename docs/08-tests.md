@@ -1,0 +1,105 @@
+# Tests
+
+Results from one unit, December 2026.
+
+```mermaid
+flowchart TD
+    A(["change in the repository"]):::input --> B["scripts on fake disks<br/>and against the boot loader simulation"]:::step
+    B --> C["complete start and installation<br/>in an emulator"]:::step
+    A --> D["kernel: trial boot<br/>from memory"]:::step
+    D --> E["kernel and drivers<br/>on the real NAS"]:::own
+    C -. "not done yet" .-> F["wizards and a new stick<br/>on the real NAS"]:::stop
+    classDef input fill:#dbeafe,stroke:#1d4ed8,color:#111827
+    classDef step fill:#f3f4f6,stroke:#4b5563,color:#111827
+    classDef own fill:#dcfce7,stroke:#15803d,color:#111827
+    classDef stop fill:#fee2e2,stroke:#b91c1c,color:#111827
+```
+
+Files, commands and settings had other names when the tests on the device were made. After the renaming, the compiled drivers and `nas-stream` have the same machine code as before, and the partition layout, the converted firmware and the MP4 files come out byte for byte the same. The complete image was built again, and the paths in the emulator were run with the present names, except where the table says otherwise.
+
+## On the device
+
+| Test | Result |
+|---|---|
+| Booting from the USB stick, installation, booting from the disk | works (kernel 6.18.70 without the bus patch) |
+| Kernel `6.18.70-sb2`: trial boot from memory, then boot from the disk | works, 4 cores, all services as before |
+| The same kernel and package built from this repository: trial boot (`trial-boot/`), then `update-kernel --yes` and a restart, on the device | works, slot A unchanged, 0 failed services |
+| After that update: H.264, HEVC, MPEG-2, MPEG-4, VP9 and JPEG decoding, H.264, MPEG-4 and JPEG encoding, scaler, Mali, AES | the same checksums as before the update; VP9 160 of 160 frames identical to ffmpeg; 21-23 film frames per second, 16 in the first render after the restart |
+| Disk reads under full video load (5.5 min) | about 1.08 million reads, **0 wrong** |
+| The same on a kernel with neither the patch nor the module | 64 wrong in about 580,000 |
+| H.264 and HEVC decoding during that time | 299 and 118 rounds, bit-identical to ffmpeg on a PC |
+| H.264 encoding and scaling during that time | 399 and 1849 rounds, the same result every time |
+| Streaming raw frames from ffmpeg to the encoder, horizontal and rotated vertical | 150 of 150 frames each, SSIM 0.999 against the source |
+| Disk sleep on the device, 50 minutes recorded, a PC with a mapped drive connected | asleep by itself after 10 idle minutes and until the end of the recording. Before the noisy files went to RAM it had not slept once in 6 hours |
+
+### Graphics, JPEG and films
+
+Same unit, kernel `6.18.70-sb2` with 384 MiB of CMA and the Banana Pi firmware (CODA980 revision 164022).
+
+| Test | Result |
+|---|---|
+| Codec firmware 164022 against 150089 and the factory's 108359 | the same decoded pictures and the same encoder output |
+| HEVC 3840×2160, 8 and 10 bit: right after the start, with a full disk cache, with 300 MB of memory taken | decodes, bit-identical to ffmpeg. With the old 128 MiB reserve it failed after some hours of running |
+| Mali: drawn patterns read back (`tests/gles.py`) | 0 wrong bytes of 8,294,400 |
+| All codecs, GPU and disk reads together, about 200 s | 0 errors, 70-73 °C |
+| JPEG, six pixel formats at 1920×1080 and 1366×771 (`tests/jpeg.py`) | decoder within 1 level of libavcodec; 8-16 ms per picture each way |
+| JPEG, 48 megapixels | decoded in 170 ms, encoded in 224 ms |
+| JPEG, truncated, damaged and progressive files | refused, the next picture is correct |
+| JPEG encoding and decoding next to a film render and disk reads, 50 s | 30 rounds and 2.3 GB read, 0 differences |
+| Random number generator, 1 MB sample | not compressible, about 7.9 bits of min-entropy per byte. The kernel is told to trust a quarter of that |
+| Fuse memory | readable. The chip number is all zeros on this unit |
+| `nas-film`, a HyperFrames project through `render.sh`, 1920×1080 | 20-23 frames per second, SSIM 0.993 against the render on a PC |
+| `nas-film`, 60 seconds with large blurs | 1800 of 1800 frames in the right place, 15.8 frames per second, 184 MB of memory at most, 69 °C |
+| `nas-film`, a 65-second Three.js film with moving waste, shadows and outlines | 1950 of 1950 frames, 2.7 frames per second |
+| `nas-stream` as installed, 90 frames of 1920×1080 from a PC | 90 frames, SSIM 0.999 |
+| Restart | all blocks loaded, no failed services, decoder output as before |
+
+`firmware.py` was run against the real address, a wrong checksum, no network, a local directory, the factory files and damaged files. The complete image was built from this repository. The installer's settings step was run on it twice, with and without the film programs.
+
+The encoder's firmware leaves some of its scratch bytes behind each MPEG-4 header. The driver cuts them off. Films in four sizes (176×144 to 1920×1088) decode to the same pictures as before the cut, and two runs give the same file.
+
+Once, two runs in a row gave an H.264 and an MPEG-4 file about 1 % larger than usual for the same input. The pictures were correct. Repeating the same script, and encoding after each decoder, after a driver restart, after an interrupted encoder and from cut input files did not bring it back, so the cause is unknown.
+
+**Not tested:** HDMI, sound output and the other blocks listed as missing in [chip blocks](10-chip-blocks.md). The board has no connectors for them. The drivers for CEC, infrared, analogue inputs, fan and AES are there but not loaded; the same page says what was checked in each.
+
+## The scripts in this repository
+
+The versions here are generalised from the scripts that installed the real device.
+
+| What | How it was checked |
+|---|---|
+| `kernel/1-download.sh` | result identical to the source tree of the running kernel (91,244 files, 0 differences) |
+| `kernel/2-build.sh`, `video/build.sh`, `usb-stick/pack.sh`, `debian/build.sh` | full build from scratch; same kernel configuration, same DTB and same number of modules as on the running device |
+| `installer/1-backup`, `2-prepare`, `3-install`, restoring partitions | full run on a fake disk with the factory layout. The boot table came out byte for byte the same as the one the real NAS boots from. Data and slot A unchanged |
+| Repeated installation, missing backup, forbidden `bootConfig` | the scripts refuse |
+| Layout from `gpt.py` | for the size of the factory disk, byte for byte identical to it |
+| `install-empty` on fake disks of 120 GB (with old data) and 15 TB | installs, refuses a wrong serial number, a foreign and a mounted disk; `--system` keeps the data |
+| `usb-wizard.sh` on a fake stick | erases, keeps existing files, refuses system disks, disks in use and damaged files. The Windows part was checked with stand-ins, except for the queries |
+| Section 4 of [by hand](09-by-hand.md), and most of the table in section 8 | run command by command |
+
+### In an emulator
+
+An emulated NAS (QEMU, 1 GB of RAM, SATA disk, USB stick) with this Debian image and these initramfs scripts. It uses Debian's stock kernel, because the NAS kernel has no drivers for the emulator. `tests/bootloader.py` stands in for the boot loader: it chooses the slot and checks the files as the decompiled code does.
+
+| Path | Result |
+|---|---|
+| Factory disk: `usb-wizard.sh --connect`, installer, backup copied to the computer, start from the disk | works |
+| Factory disk: kernel update, rollback, `back-to-android` | works, slot A unchanged. After the rollback every partition has its old checksum |
+| Empty disk: installer, first start from slot B, data partition writable | works |
+| Empty disk: `bootConfig` left at slot A, as after a failed start | the spare copy starts and says so |
+| Web panel installed by the installer | installs with the earlier names; checked in a copy of the system, not in a browser. Being repeated with the present ones |
+
+**Not tested:** a real USB stick made by the wizard, formatting in Windows, and installation with these files on a real device. An empty disk has never been tried on real hardware.
+
+## Repeating the disk and video test
+
+On the computer:
+
+```
+aarch64-linux-gnu-gcc -O2 -static -pthread -o read-check tests/read-check.c
+ffmpeg -f lavfi -i testsrc2=s=1280x720:r=30:d=1,noise=alls=8 -pix_fmt yuv420p enc30.yuv
+ffmpeg -f lavfi -i testsrc2=s=1280x720:r=30:d=4 -pix_fmt yuv420p -c:v libx265 h.hevc && python3 tests/hevc-hdr.py h.hevc h.hdr
+head -c 921600 enc30.yuv > g.y
+```
+
+Copy `read-check`, `enc30.yuv`, `h.hdr`, `g.y` and `tests/video-and-disk.sh` to `/dev/shm/test` on the NAS and run `bash video-and-disk.sh 280 /root`. The test writes only its own files, `small.bin` and `large.bin`. Delete them afterwards.

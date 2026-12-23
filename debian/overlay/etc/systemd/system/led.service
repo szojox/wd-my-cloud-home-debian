@@ -1,0 +1,11 @@
+[Unit]
+Description=NAS LED (mode in /etc/default/led)
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+Environment=MODE=platter
+EnvironmentFile=-/etc/default/led
+ExecStart=/bin/sh -c 'exec /usr/local/bin/led $MODE'
+ExecStop=/usr/local/bin/led off
+[Install]
+WantedBy=multi-user.target

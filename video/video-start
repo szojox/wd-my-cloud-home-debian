@@ -1,0 +1,23 @@
+#!/bin/bash
+# Loads the hardware video drivers, one block at a time. If a load ever hangs the NAS, that block's marker stays
+# and the next boot skips only that block: fix the cause, remove /var/lib/video/loading.<block>, run: systemctl restart video
+D=/var/lib/video; mkdir -p $D; bad=0
+load() {
+	local b=$1 m; shift
+	[ -e $D/loading.$b ] && { echo "$b: previous load did not finish, skipping (remove $D/loading.$b to try again)"; bad=1; return; }
+	echo "$(uname -r) $(date -Is)" > $D/loading.$b; sync
+	for m; do modprobe $m || { echo "$b: modprobe $m failed"; bad=1; }; done
+	sleep 2; rm -f $D/loading.$b; sync
+}
+# While the video blocks work, the SATA controller can read stale commands and return the wrong sector (64 of 580 000 reads
+# in a test). This module prevents it (0 of 884 000), so without it there is no video.
+grep -q " rtk_bus_sync$" /proc/kallsyms || { modprobe rtd1295-bus-sync && [ "$(cat /sys/module/rtd1295_bus_sync/parameters/on)" = Y ]; } || { echo "rtd1295-bus-sync did not load: video stays off"; exit 1; }
+load coda980 coda-vpu rtd1295-ve	# H.264 encoder and decoder, MPEG-2, MPEG-4
+load g2 hantro-vpu rtd1295-g2		# VP9 decoder (needs the clock node of rtd1295-ve)
+load wave410 wave410-dec rtd1295-w4	# HEVC decoder, 8 and 10 bit (needs the clock node of rtd1295-ve)
+load scaler rtd1295-se rtd1295-se-dt	# 2D scaler (needs the clock node of rtd1295-ve)
+load jpeg rtd1295-jpu rtd1295-jpu-dt	# JPEG encoder and decoder (needs the clock node of rtd1295-ve)
+load rng rtd1295-rng			# random number generator
+load mali panfrost rtd1295-gpu		# Mali-T820 GPU (needs the clock node of rtd1295-ve)
+for d in /sys/class/video4linux/video*; do echo "/dev/${d##*/}: $(cat $d/name)"; done
+exit $bad

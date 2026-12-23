@@ -1,0 +1,7 @@
+[Match]
+Name=eth0
+[Network]
+Address=@ADDRESS@
+Gateway=@GATEWAY@
+DNS=@DNS@
+IPv6AcceptRA=yes

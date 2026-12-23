@@ -1,0 +1,311 @@
+#!/usr/bin/env python3
+"""Installer for Debian on the WD My Cloud Home. Run it on the NAS, in Debian started from the USB stick.
+
+  nas-install                         asks about everything, shows a summary, then installs
+  nas-install --answers FILE       no questions, answers from a file (the last ones are in /root/installer/answers.json)
+  nas-install --demo                 tour of all the screens on sample data. Runs nothing, works on any computer
+"""
+import ipaddress, json, os, pathlib, re, select, shutil, signal, subprocess, sys, termios, textwrap, time, tty, unicodedata
+
+HERE = pathlib.Path(__file__).resolve().parent
+DEMO = '--demo' in sys.argv
+UTF = 'utf' in (os.environ.get('LC_ALL') or os.environ.get('LC_CTYPE') or os.environ.get('LANG') or 'utf').lower()
+ZN = dict(ok='√', now='►', later='·', dot='●', ring='○', yes='■', no='□', h='─', v='│', full='█', faint='░', cursor='▌') if UTF else \
+     dict(ok='+', now='>', later='.', dot='*', ring='o', yes='x', no=' ', h='-', v='|', full='#', faint='.', cursor='_')
+K = dict(title='\x1b[1;38;5;231;48;5;24m', accent='\x1b[1;38;5;81m', quiet='\x1b[38;5;245m', good='\x1b[38;5;114m', warn='\x1b[1;38;5;215m', bad='\x1b[1;38;5;203m', chosen='\x1b[1;38;5;231;48;5;31m', bold='\x1b[1m', reset='\x1b[0m')
+BACK, QUIT = object(), type('Quit', (Exception,), {})
+
+class Screen:
+    """Draws whole frames: a title bar, the list of steps on the left, one question on the right, key help at the bottom."""
+    def __init__(self): self.steps, self.nr, self.buf = [], 0, b''
+    def __enter__(self):
+        self.saved = termios.tcgetattr(0); tty.setcbreak(0); t = termios.tcgetattr(0); t[3] &= ~termios.ISIG; termios.tcsetattr(0, termios.TCSANOW, t)
+        self.write('\x1b[?1049h\x1b[?25l\x1b[?2004h'); return self
+    def __exit__(self, *_): self.write('\x1b[?2004l\x1b[?25h\x1b[?1049l\x1b[0m'); termios.tcsetattr(0, termios.TCSADRAIN, self.saved)
+    @staticmethod
+    def write(s):
+        try: sys.stdout.write(s); sys.stdout.flush()
+        except OSError: pass     # the terminal is gone, the work goes on
+    def draw(self, title, lines, help_line, text=''):
+        W, H = shutil.get_terminal_size((80, 24)); left = 21 if W >= 78 else 0; width = min(W - left - 4, 92); y = [''] * H
+        y[0] = K['title'] + '  My Cloud Home  →  Debian 13'.replace('→', '→' if UTF else '->').ljust(W - 15) + f'step {self.nr + 1} of {len(self.steps)}'.rjust(13) + '  ' + K['reset']
+        body = [K['accent'] + title + K['reset'], K['quiet'] + ZN['h'] * min(width, len(title) + 6) + K['reset']]
+        for a in text.split('\n') if text else []: body += [x for x in textwrap.wrap(a, width) or ['']]
+        body += [''] if text else []
+        for x in lines:     # a long line is wrapped and keeps its colour
+            plain = re.sub(r'\x1b\[[\d;]*m', '', x); colour = re.match(r'(\x1b\[[\d;]*m)*', x)[0]
+            body += [x] if len(plain) <= width or K['chosen'] in x else [colour + y + K['reset'] for y in textwrap.wrap(plain, width, subsequent_indent=' ' * (len(plain) - len(plain.lstrip())))]
+        room = H - 5
+        if len(body) > room:     # keep the marked line visible
+            z = next((i for i, x in enumerate(body) if K['chosen'] in x), len(body) - 1); first = max(2, min(z - room // 2, len(body) - room + 2)); body = body[:2] + body[first:first + room - 2]
+        for i, x in enumerate(body): y[2 + i] = ' ' * (left + 2) + x
+        if left:
+            for i, (n, *_) in enumerate(self.steps):
+                if 2 + i >= H - 2: break
+                k, mark = ('good', 'ok') if i < self.nr else ('accent', 'now') if i == self.nr else ('quiet', 'later')
+                y[2 + i] = f"  {K[k]}{ZN[mark]} {n}{K['reset']}".ljust(left + len(K[k]) + len(K['reset'])) + K['quiet'] + ZN['v'] + K['reset'] + ' ' + y[2 + i][left + 2:]
+        y[H - 1] = K['quiet'] + '  ' + help_line[:W - 3] + K['reset']; self.write('\x1b[H' + '\r\n'.join(x + '\x1b[K' for x in y))
+    def key(self, wait=None):
+        """One key: a character, or up down left right enter esc back tab; a pasted text comes back in one piece"""
+        if not self.buf:
+            if not select.select([0], [], [], wait)[0]: return None
+            self.buf = os.read(0, 4096)
+            if not self.buf: raise QUIT
+        if self.buf.startswith(b'\x1b[200~'):
+            while b'\x1b[201~' not in self.buf: self.buf += os.read(0, 4096)
+            t, self.buf = self.buf[6:].split(b'\x1b[201~', 1); return ('paste', t.decode('utf-8', 'ignore'))
+        for seq, n in ((b'\x1b[A', 'up'), (b'\x1b[B', 'down'), (b'\x1b[C', 'right'), (b'\x1b[D', 'left'), (b'\x1bOA', 'up'), (b'\x1bOB', 'down'), (b'\x1b[Z', 'up'), (b'\r', 'enter'), (b'\n', 'enter'), (b'\t', 'down'), (b'\x7f', 'back'), (b'\x08', 'back')):
+            if self.buf.startswith(seq): self.buf = self.buf[len(seq):]; return n
+        m = re.match(rb'\x1b[\[O][\d;]*[~A-Za-z]', self.buf)
+        if m: self.buf = self.buf[m.end():]; return ''     # another function key
+        if self.buf[0] == 27: self.buf = b''; return 'esc'
+        if self.buf[0] == 3: raise QUIT
+        n = 1
+        while n < len(self.buf) and self.buf[n] & 0xc0 == 0x80: n += 1
+        z, self.buf = self.buf[:n], self.buf[n:]; return z.decode('utf-8', 'ignore')
+
+    # the questions; each returns the answer or BACK
+    def choose(self, title, text, items, selected=None, on_change=None):
+        """items: (value, name, explanation)"""
+        i = next((j for j, p in enumerate(items) if p[0] == selected), 0); width = max(len(p[1]) for p in items)
+        while True:
+            w = []
+            for j, (_, n, about) in enumerate(items):
+                notes = textwrap.wrap(about, max(20, min(shutil.get_terminal_size((80, 24)).columns - 21, 92) - width - 10)) or ['']
+                w.append((f"{K['chosen']} {ZN['dot']} {n.ljust(width)} {K['reset']}" if j == i else f" {ZN['ring']} {n.ljust(width)} ") + '  ' + K['quiet'] + notes[0] + K['reset']); w += [' ' * (width + 6) + K['quiet'] + x + K['reset'] for x in notes[1:]]
+            self.draw(title, w, '↑↓ choose   Enter next   Esc back   Ctrl+C quit' if UTF else 'arrows choose   Enter next   Esc back   Ctrl+C quit', text); k = self.key()
+            if k in ('up', 'down'):
+                i = (i + (1 if k == 'down' else -1)) % len(items)
+                if on_change: on_change(items[i][0])
+            elif k in ('enter', 'right', ' '): return items[i][0]
+            elif k in ('esc', 'left'): return BACK
+    def toggles(self, title, text, items, state):
+        """items: (key, name, explanation, available)"""
+        i = 0; state = dict(state); width = max(len(p[1]) for p in items)
+        while True:
+            w = []
+            for j, (field, n, about, available) in enumerate(items):
+                mark = '[' + (ZN['yes'] if state[field] else ZN['no']) + ']' if available else ' - '; notes = textwrap.wrap(about, max(20, min(shutil.get_terminal_size((80, 24)).columns - 21, 92) - width - 12))
+                w.append((f"{K['chosen']} {mark} {n.ljust(width)} {K['reset']}" if j == i else f" {K['good'] if state[field] and available else K['quiet'] if not available else ''}{mark} {n.ljust(width)}{K['reset']} ") + '  ' + K['quiet'] + notes[0] + K['reset']); w += [' ' * (width + 8) + K['quiet'] + x + K['reset'] for x in notes[1:]]
+            self.draw(title, w, 'Space on/off   Enter next   Esc back   Ctrl+C quit', text); k = self.key()
+            if k in ('up', 'down'): i = (i + (1 if k == 'down' else -1)) % len(items)
+            elif k == ' ' and items[i][3]: state[items[i][0]] = not state[items[i][0]]
+            elif k in ('enter', 'right'): return state
+            elif k in ('esc', 'left'): return BACK
+    def fields(self, title, text, fields, start):
+        """fields: (key, name, check, secret); check returns an error text or None"""
+        w, i, error = {p[0]: str(start.get(p[0], '')) for p in fields}, 0, ''; width = max(len(p[1]) for p in fields)
+        while True:
+            y = []
+            for j, (field, n, _, secret) in enumerate(fields):
+                t = ('•' if UTF else '*') * len(w[field]) if secret else w[field]; m = max(20, min(shutil.get_terminal_size((80, 24)).columns - 21, 92) - width - 9); t = t[-m:]
+                y += [f" {K['accent'] if j == i else K['quiet']}{n.rjust(width)}{K['reset']}  " + (f"{K['chosen']} {t}{ZN['cursor']}{' ' * max(0, 24 - len(t))}{K['reset']}" if j == i else f" {t}"), '']
+            if error: y += [K['bad'] + ' ' + x + K['reset'] for x in textwrap.wrap(error, 60)]
+            self.draw(title, y, 'Type to change   ↑↓ or Tab next field   Enter next   Esc back' if UTF else 'Type to change   Tab next field   Enter next   Esc back', text); k = self.key(); field = fields[i][0]
+            if k == 'esc': return BACK
+            if k in ('up', 'down'): i = (i + (1 if k == 'down' else -1)) % len(fields); error = ''; continue
+            if k == 'enter':
+                for j, p in enumerate(fields):
+                    error = p[2](w[p[0]].strip() if not p[3] else w[p[0]], w) or ''
+                    if error: i = j; break
+                else: return {p[0]: w[p[0]] if p[3] else w[p[0]].strip() for p in fields}
+            elif k == 'back': w[field] = w[field][:-1]
+            elif isinstance(k, tuple): w[field] += k[1].replace('\r', '').replace('\n', ' ').strip()
+            elif len(k) == 1 and k.isprintable(): w[field] += k
+            elif k == '\x15': w[field] = ''
+    def message(self, title, lines, help_line='Enter next   Esc back'):
+        while True:
+            self.draw(title, lines, help_line); k = self.key()
+            if k == 'enter': return True
+            if k == 'esc': return BACK
+    def run(self, title, commands):
+        """Runs the commands one after another and shows their output. Returns None or the text of the error"""
+        signal.signal(signal.SIGHUP, signal.SIG_IGN)     # a dropped SSH connection must not stop the writing; the scripts inherit this
+        kbd = [0]; log, logfile, t0, tick = [], open('/run/installer/log.txt' if not DEMO else os.devnull, 'a'), time.time(), 0
+        for nr, (name, cmd) in enumerate(commands):
+            log.append((True, name)); logfile.write(f'== {name}\n'); part = 0.0
+            p = subprocess.Popen(cmd if not DEMO else ['sh', '-c', 'for i in 1 2 3; do echo "[$i/3] sample output"; sleep 0.3; done'], cwd=HERE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, env={**os.environ, 'LC_ALL': 'C.UTF-8', 'ANSWERS': ANSWERS_FILE})
+            os.set_blocking(p.stdout.fileno(), False); rest = b''; finished = False
+            while not finished:
+                ready = select.select([p.stdout] + kbd, [], [], 0.25)[0]; tick += 1
+                if 0 in ready:     # keys do nothing here, also Ctrl+C: writing must not be interrupted
+                    try: kbd = [0] if os.read(0, 4096) else []
+                    except OSError: kbd = []
+                if p.stdout in ready:
+                    d = p.stdout.read()
+                    if d == b'': finished = True
+                    rest += d or b''; *whole, rest = rest.split(b'\n')
+                    for x in whole:
+                        x = re.sub(r'[\x00-\x08\x0b-\x1f\x7f]', '', x.decode('utf-8', 'replace')); logfile.write(x + '\n'); log.append((False, x[:200])); m = re.match(r'\[(\d+)/(\d+)\]', x)
+                        if m: part = (int(m[1]) - 1) / int(m[2])
+                W, H = shutil.get_terminal_size((80, 24)); width = min(W - 27, 60); filled = int(width * (nr + part) / len(commands)); s = int(time.time() - t0)
+                bar = K['good'] + ZN['full'] * filled + K['quiet'] + ZN['faint'] * (width - filled) + K['reset']
+                self.draw(title, [bar, K['quiet'] + '|/-\\'[tick % 4] + f'  {s // 60}:{s % 60:02d}' + K['reset'], ''] + [K['bold'] + x + K['reset'] if g else '  ' + x[:max(20, W - 28)] for g, x in log[-(H - 10):]], 'Do not switch the NAS off. If the connection drops, the work goes on')
+            logfile.flush()
+            if p.wait(): return f'"{name}" ended with an error:\n' + '\n'.join(x for _, x in log[-6:])
+        logfile.close(); return None
+
+ANSWERS_FILE = '/run/installer/answers.json'
+
+# ---------------------------------------------------------------- what is on this NAS
+def sh(s): return subprocess.run(['bash', '-c', s], cwd=HERE, capture_output=True, text=True)
+def detect():
+    if DEMO: return dict(D='/dev/sda', serial='WD-SAMPLE1234', model='Sample disk', gb=2000, state=os.environ.get('DEMO_DISK', 'factory'), found='sda1 1007K\nsda24 1.8T ext4', backup=False, fw='/dev/sda19')
+    r = sh('''. ./common.sh; [ "$(findmnt -no SOURCE /)" = /dev/loop0 ] || die "Debian does not run from the USB stick. Start the NAS from the stick first"
+find_disk empty; echo "D=$D"; echo "serial=$(lsblk -dno SERIAL $D | tr -d ' ')"; echo "model=$(lsblk -dno MODEL $D | xargs)"; echo "gb=$(($(blockdev --getsz $D)/1953125))"
+if [ "$(dd if=$D bs=512 skip=34 count=1 status=none | head -c 8 | tr -d '\\0')" = VERONA__ ]; then if [ -b ${D}24 ] && no_android; then echo state=ours; else echo state=factory; fi; elif [ -n "$(lsblk -nro FSTYPE,PARTTYPE $D | tr -d ' \\n')" ]; then echo state=in_use; else echo state=empty; fi
+[ ! -f /media/usb-stick/nas-backup/SHA256SUMS ] || echo backup=1; for f in /usr/lib/firmware /media/usb-stick/firmware; do { [ -f $f/ve1.bin ] && [ -f $f/ve2.bin ]; } || { [ -f $f/v4l-coda980-rtd1295.bin ] && [ -f $f/wave410-rtd1295.bin ]; } && echo "fw=$f"; done; true''')
+    if r.returncode: sys.exit((r.stderr.strip() or r.stdout) + '\n\nIs the disk connected? Its SATA and power plugs must sit firmly. A 4Kn or damaged disk may not show up either.')
+    d = dict(x.split('=', 1) for x in r.stdout.splitlines() if '=' in x); d['gb'] = int(d['gb']); d['backup'] = 'backup' in d
+    if d['state'] == 'factory': d.setdefault('fw', d['D'] + '19')
+    d['found'] = sh(f"lsblk -nro NAME,SIZE,FSTYPE,LABEL {d['D']} | tail -n +2").stdout.strip(); return d
+def current_network():
+    if DEMO: return dict(address='192.168.1.50/24', gateway='192.168.1.1', dns='192.168.1.1')
+    a = json.loads(sh('ip -j -4 addr show dev eth0').stdout or '[]'); r = json.loads(sh('ip -j -4 route show default').stdout or '[]'); g = r[0].get('gateway', '') if r else ''
+    a = [f"{x['local']}/{x['prefixlen']}" for y in a for x in y.get('addr_info', []) if x.get('scope') == 'global']; return dict(address=a[0] if a else '', gateway=g, dns=g)
+
+# ---------------------------------------------------------------- the steps; each returns BACK or anything else
+LEDS = [('platter', 'Disk platter', 'spinning, stopped or starting, with flashes for reads and writes'), ('disk', 'Disk flashes', 'a flash on every disk access'), ('breathe', 'Breathing', 'slow and calm'), ('heartbeat', 'Heartbeat', ''),
+         ('spark', 'Spark', 'one short flash every 5 seconds'), ('temp', 'Temperature', '1 flash below 60 °C, 4 flashes at 80 °C and above'), ('auto', 'Day and night', 'off at night, dim during the day, SOS when too hot'), ('dim', 'Dim', 'steady'), ('night', 'Barely visible', 'steady'), ('on', 'Full', 'steady'), ('off', 'Off', 'no light at all')]
+def valid(f, problem):
+    def s(x, _):
+        try: return None if f(x) else problem
+        except ValueError: return problem
+    return s
+def step_start(e, o, d):
+    return e.message('Welcome', ['This wizard installs Debian on the disk of this NAS. It asks a few questions first. Nothing is written until you confirm the summary at the end.', '',
+        f"  Disk    {d['model']}, {d['gb']} GB, serial {d['serial']}", '  Found   ' + {'factory': 'the factory system (Android) with its data partition', 'ours': 'Debian from this installer, without Android', 'empty': 'an empty disk', 'in_use': K['warn'] + 'a disk with something on it' + K['reset']}[d['state']],
+        '', K['quiet'] + 'The boot loader on the board is never touched. If anything goes wrong, the NAS still starts from this stick.' + K['reset']], 'Enter start   Ctrl+C quit')
+def step_disk(e, o, d):
+    erase = ('empty', 'Erase the disk', 'a new partition table, Debian in both boot slots, all the remaining space for data. EVERYTHING on this disk is lost'); choices = {'factory': [('factory', 'Next to Android', 'Debian goes to the unused boot slot. Your data and Android stay as they are')],
+        'ours': [('system', 'Reinstall Debian', 'new system, the data partition stays'), erase]}.get(d['state'], [erase])
+    while True:
+        text = {'factory': 'This disk has the factory layout. A backup of its boot partitions goes to the USB stick first.', 'in_use': 'On the disk now:\n' + '\n'.join('  ' + x for x in d['found'].splitlines()[:8]), 'ours': 'This disk was made by this installer.', 'empty': f"The data partition takes all the space after the first 7 GB: about {d['gb'] - 7} GB."}[d['state']]
+        w = e.choose('Where to install', text, choices, o.get('disk'))
+        if w is BACK: return w
+        if w == 'empty' and o.get('confirmed') != d['serial']:
+            tail = d['serial'][-4:]; r = e.fields('Erase this disk?', f"{d['model']}, {d['gb']} GB, serial {d['serial']}\nAll files on it will be lost, and it cannot be undone. To confirm, type the last 4 characters of the serial number.", [('p', 'last 4 characters', lambda x, _: None if x.upper() == tail.upper() else 'These are not the last 4 characters of this serial number.', False)], {})
+            if r is BACK: continue
+            o['confirmed'] = d['serial']
+        o['disk'] = w; o['serial'] = d['serial']; return
+def step_network(e, o, d):
+    t = current_network()
+    while True:
+        r = e.fields('Name and time', 'The name under which the NAS shows up in the network.', [('name', 'NAS name', valid(lambda x: re.fullmatch(r'[A-Za-z0-9]([A-Za-z0-9-]{0,13}[A-Za-z0-9])?', x), 'Use 1 to 15 letters, digits and hyphens.'), False),
+            ('timezone', 'time zone', valid(lambda x: re.fullmatch(r'[A-Za-z0-9_+/-]+', x) and os.path.isfile('/usr/share/zoneinfo/' + x), 'Unknown time zone. Example: Europe/Warsaw'), False)], o)
+        if r is BACK: return r
+        o.update(r)
+        while True:
+            w = e.choose('Network address', f"Now: {t['address'] or 'no address'}", [('fixed', 'Fixed address', 'the NAS is always in the same place. Recommended for file shares'), ('dhcp', 'From the router', 'DHCP. Reserve the address in the router if you can')], o['addressing'])
+            if w is BACK: break
+            o['addressing'] = w; ip = lambda x: ipaddress.IPv4Address(x); lan = ('lan', 'home network', valid(lambda x: '/' in x and ipaddress.IPv4Network(x), 'Example: 192.168.1.0/24'), False)
+            def in_network(x, w):
+                try: return None if ip(x) in ipaddress.IPv4Interface(w['address']).network else 'The gateway is not in the same network as the address.'
+                except ValueError: return 'Example: 192.168.1.1'
+            p = [('address', 'address', valid(lambda x: '/' in x and ipaddress.IPv4Interface(x), 'Address with the mask length, for example 192.168.1.50/24'), False), ('gateway', 'gateway (router)', in_network, False), ('dns', 'DNS server', valid(ip, 'Example: 192.168.1.1'), False)] if w == 'fixed' else []
+            st = {**{k: v for k, v in t.items()}, **{k: v for k, v in o.items() if v}}
+            if 'lan' not in st and st['address']: st['lan'] = str(ipaddress.IPv4Interface(st['address']).network)
+            r = e.fields('Network address', 'The firewall lets in only the home network. Everything else is dropped.', p + [lan], st)
+            if r is BACK: continue
+            if w == 'fixed' and ipaddress.IPv4Interface(r['address']).ip not in ipaddress.IPv4Network(r['lan']):
+                if e.message('Network address', [K['warn'] + 'The NAS address is outside the home network you gave.' + K['reset'], 'The firewall would keep you out.'], 'Enter correct it') is not None: o.update(r); continue
+            o.update(r)
+            w = e.choose('Packet size (MTU)', 'Jumbo frames speed up large transfers a little, but only when EVERY device on the way uses them: the NAS, the computer and the switch. When in doubt, stay with 1500.', [(1500, 'Standard, 1500', 'works everywhere'), (9000, 'Jumbo, 9000', 'every switch and computer in this network must support it')], o['mtu'])
+            if w is BACK: continue
+            o['mtu'] = w; return
+def step_access(e, o, d):
+    def key(x, _): return None if not x or re.fullmatch(r'(ssh-(ed25519|rsa)|ecdsa-sha2-\S+|sk-\S+) [A-Za-z0-9+/=]{40,}( .*)?', x) else 'This is not a PUBLIC SSH key. It starts with ssh-ed25519 or ssh-rsa.'
+    r = e.fields('SSH access', 'The key you logged in with now stays valid. You can paste one more public key, for example of a second computer, or leave this empty. Logging in with a password is always off.', [('key', 'another key', key, False)], {'key': (o['ssh_keys'] or [''])[0]})
+    if r is BACK: return r
+    o['ssh_keys'] = [r['key']] if r['key'] else []
+def step_account(e, o, d):
+    while True:
+        r = e.toggles('Shares and panel', 'What should run on the NAS?', [('samba', 'Windows shares', 'Samba: the data partition as a network folder "data"', True), ('panel', 'Web panel', 'Cockpit in the browser: disk, LED, files, shares, updates. Downloads about 100 MB now', True)], {k: o[k] for k in ('samba', 'panel')})
+        if r is BACK: return r
+        o.update(r)
+        if not (o['samba'] or o['panel']): o['password'] = ''; return
+        r = e.fields('Account', 'One account for the shares' + (' and the web panel. In the panel it has administrator rights.' if o['panel'] else '.'), [('account', 'user name', valid(lambda x: re.fullmatch(r'[a-z][a-z0-9-]{0,30}', x) and x != 'root', 'Lower case letters, digits and hyphens, starting with a letter.'), False),
+            ('password', 'password', valid(lambda x: len(x) >= 8 and ':' not in x and x.isprintable(), 'At least 8 characters, without a colon.'), True), ('password2', 'password again', lambda x, w: None if x == w['password'] else 'The two passwords are different.', True)], {'account': o['account'], 'password': o['password'], 'password2': o['password']})
+        if r is BACK: continue
+        o['account'], o['password'] = r['account'], r['password']; return
+def step_data(e, o, d):
+    while True:
+        if o['disk'] == 'factory':
+            w = e.choose('Your data', 'The data partition from Android stays. How should Debian mount it?', [(False, 'Read-only', 'look around first. Later one command makes it writable: data-writable'), (True, 'Writable', 'full access at once')], o['writable'])
+            if w is BACK: return w
+            o['writable'] = w
+        else: o['writable'] = True
+        w = e.choose('Disk spin-down', 'After how long without use should the disk stop? A stopped disk is quiet and saves energy, but needs a few seconds to start.', [(10, '10 minutes', ''), (20, '20 minutes', 'recommended'), (60, '1 hour', ''), (180, '3 hours', ''), (0, 'Never', 'for an SSD, or when something uses the disk all the time')], o['spindown'])
+        if w is BACK:
+            if o['disk'] == 'factory': continue
+            return w
+        o['spindown'] = w; return
+def step_led(e, o, d):
+    def show(t):
+        if not DEMO: subprocess.run(['/usr/local/bin/led', t], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    show(o['led']); w = e.choose('LED', 'Look at the NAS: the light changes as you move through the list.', LEDS, o['led'], show)
+    if w is BACK: return w
+    o['led'] = w
+def step_extras(e, o, d):
+    fw = d.get('fw'); o['firmware'] = fw or ''; z = {'/media': 'the USB stick', '/usr/l': 'this installer'}.get((fw or '')[:6], 'the factory system')
+    r = e.toggles('Extras', '', [('updates', 'Security updates', 'installed automatically, during the day', True),
+        ('video', 'Hardware video', 'H.264 encoder, decoders for H.264, HEVC, VP9, MPEG-2 and MPEG-4, JPEG, image scaler, Mali GPU', True),
+        ('film', 'Rendering films', 'HyperFrames projects to H.264 on the NAS alone. Takes 0.6 GB of the system partition', True),
+        ('fw_download', 'Newer codec firmware', 'from the Banana Pi repository on GitHub. ' + (f'Off: the files from {z}' if fw else 'Without it H.264, HEVC and MPEG do not work'), True)], {k: o[k] for k in ('updates', 'video', 'film', 'fw_download')})
+    if r is BACK: return r
+    o.update(r)
+def summary(o, d):
+    led = dict((a, b) for a, b, _ in LEDS)[o['led']]; yes = lambda x: 'yes' if x else 'no'
+    return [('Disk', {'factory': 'next to Android, your data stays', 'system': 'reinstall Debian, your data stays', 'empty': K['bad'] + f"ERASE {d['model']} {d['gb']} GB ({d['serial']})" + K['reset']}[o['disk']]), ('Name, time zone', f"{o['name']}, {o['timezone']}"),
+        ('Address', (o['address'] + ', gw ' + o['gateway'] if o['addressing'] == 'fixed' else 'from the router (DHCP)') + (', MTU 9000' if o['mtu'] != 1500 else '')), ('Access from', o['lan']), ('Extra SSH key', yes(o['ssh_keys'])), ('Windows shares', yes(o['samba'])), ('Web panel', yes(o['panel']))] + \
+        ([('Account', o['account'])] if o['samba'] or o['panel'] else []) + [('Data', 'writable' if o['writable'] else 'read-only at first'), ('Spin-down', f"after {o['spindown']} min" if o['spindown'] else 'never'), ('LED', led), ('Security updates', yes(o['updates'])), ('Hardware video', 'no' if not o['video'] else ('yes, firmware from Banana Pi' if o['fw_download'] else 'yes' if o['firmware'] else 'yes, without H.264, HEVC and MPEG') + (', films' if o['film'] else ''))]
+def step_summary(e, o, d):
+    p = summary(o, d); r = e.message('Summary', [f"  {K['quiet']}{a.rjust(17)}{K['reset']}  {b}" for a, b in p] + ['', K['warn'] + 'Enter starts the installation. Esc goes back, nothing has been written so far.' + K['reset']], 'Enter INSTALL   Esc back   Ctrl+C quit'); return r
+
+STEPS = [('Welcome', step_start), ('Disk', step_disk), ('Network', step_network), ('SSH access', step_access), ('Shares, panel', step_account), ('Data, spin-down', step_data), ('LED', step_led), ('Extras', step_extras), ('Summary', step_summary), ('Installation', None)]
+DEFAULTS = dict(name='nas', timezone='Europe/Warsaw', addressing='fixed', mtu=1500, ssh_keys=[], account='nas', password='', samba=True, panel=False, writable=False, spindown=20, led='platter', updates=True, video=True, film=False, firmware='', fw_download=False)
+
+def install(e, o, d):
+    if not DEMO:
+        with open(os.open(ANSWERS_FILE, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), 'w') as f: json.dump(o, f)
+    if o['disk'] == 'factory':
+        if not d['backup']:
+            b = e.run('Backup', [('Backup of the boot partitions to the USB stick', ['./1-backup'])])
+            if b: return b
+        ip = current_network()['address'].split('/')[0]
+        # usb-wizard.sh on the computer fetches the backup by itself and leaves this file
+        fetched = os.environ.get('COMPUTER') and not DEMO and not e.run('Backup', [('Copying the backup to your computer', ['bash', '-c', 'for i in $(seq 1 600); do [ ! -e /run/installer/backup-ok ] || { echo "copied and checked"; exit 0; }; sleep 1; done; exit 1'])])
+        if not fetched and e.message('Copy the backup to your computer', ['The backup of the boot partitions is on the USB stick. You need it to return to the factory state and for every kernel update, so keep a second copy.', '', 'On your computer, in another window:', '', f"  {K['bold']}scp -r root@{ip}:/media/usb-stick/nas-backup .{K['reset']}", '', 'The next step writes to the disk.'], 'Enter continue   Esc stop here, nothing is written') is BACK: raise QUIT
+        return e.run('Installation', [('Boot table for this disk', ['./2-prepare']), ('Check, nothing is written', ['./3-install']), ('Installation', ['./3-install', '--yes'])])
+    return e.run('Installation', [('Check, nothing is written', ['./install-empty']), ('Installation', ['./install-empty', '--erase' if o['disk'] == 'empty' else '--system', d['serial']])])
+
+def main():
+    if '-h' in sys.argv or '--help' in sys.argv: print(__doc__); return
+    if not DEMO and os.geteuid(): sys.exit('Run this as root, on the NAS.')
+    if not DEMO: os.makedirs('/run/installer', mode=0o700, exist_ok=True)
+    d, o = detect(), dict(DEFAULTS)
+    if not DEMO:
+        t = pathlib.Path('/etc/nas.conf').read_text(); o['account'] = re.search(r'ACCOUNT="?([^"\n]+)', t)[1]; o['lan'] = re.search(r'LAN="?([^"\n]+)', t)[1]; o['name'] = os.uname().nodename; o['timezone'] = pathlib.Path('/etc/timezone').read_text().strip()
+    o['fw_download'] = not d.get('fw')
+    if '--answers' in sys.argv:
+        o.update(json.load(open(sys.argv[sys.argv.index('--answers') + 1]))); o['firmware'] = o['firmware'] or d.get('fw', '')
+        if o['disk'] == 'empty' and o.get('serial') != d['serial']: sys.exit(f"STOP: the answers say to erase the disk {o.get('serial')}, but this one is {d['serial']}")
+        if (o['samba'] or o['panel']) and not o['password']: sys.exit('STOP: add "password" (the account password) to the answers')
+    elif not sys.stdin.isatty(): sys.exit('The wizard needs a terminal: ssh -t root@<address> nas-install')
+    error = None
+    with Screen() as e:
+        e.steps = STEPS
+        try:
+            while e.nr < len(STEPS) - 1 and '--answers' not in sys.argv:
+                r = STEPS[e.nr][1](e, o, d); e.nr = max(0, e.nr - 1) if r is BACK else e.nr + 1
+            e.nr = len(STEPS) - 1; error = install(e, o, d)
+            if not error:
+                ip = o['address'].split('/')[0] if o['addressing'] == 'fixed' else o['name']; warnings = [] if DEMO else [x.strip() for x in open('/run/installer/log.txt') if 'WARNING' in x]
+                w = [K['good'] + ZN['ok'] + ' Debian is on the disk.' + K['reset'], '', f"  SSH      ssh root@{ip}"] + ([f'  Shares   \\\\{ip}\\data   user {o["account"]}'] if o['samba'] else []) + ([f'  Panel    https://{ip}:9090   user {o["account"]}'] if o['panel'] else []) + [''] + [K['warn'] + x + K['reset'] for x in warnings] + ['', 'The first start from the disk takes about 2 minutes. You can remove the stick when the NAS answers. Keep it: it is also the rescue disk.']
+                if e.message('Done', w, 'Enter restart now   Esc back to the command line') is True and not DEMO: subprocess.run(['systemctl', 'reboot'])
+        except QUIT: error = 'Stopped.' + (' Nothing was written to the disk.' if e.nr < len(STEPS) - 1 else '')
+        finally:
+            if not DEMO and os.path.exists(ANSWERS_FILE): os.unlink(ANSWERS_FILE)
+    if error: print(error + ('' if error.startswith('Stopped') or DEMO else '\n\nFull log: /run/installer/log.txt. The NAS still starts from the USB stick.')); sys.exit(1)
+
+if __name__ == '__main__': main()

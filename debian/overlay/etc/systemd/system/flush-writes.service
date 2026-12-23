@@ -1,0 +1,6 @@
+[Unit]
+Description=Flush pending writes if the disk is spinning
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/flush-writes
+LogLevelMax=notice

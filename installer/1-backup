@@ -1,0 +1,11 @@
+#!/bin/bash
+# Step 1 (on the NAS, Debian from the stick): backup of boot partitions 1-18. Changes nothing on the disk.
+# ./1-backup [directory]   the USB stick by default. Copy the backup to another computer afterwards.
+set -euo pipefail; cd "$(dirname "$0")"; . ./common.sh; find_disk; check_layout
+K=${1:-/media/usb-stick/nas-backup}; mkdir -p "$K"; [ ! -e "$K/SHA256SUMS" ] || die "$K already exists"
+[ "$(head -c 8 ${D}1)" = VERONA__ ] || die "partition 1 is not this device's boot table"
+W=0; for p in $(seq 1 18); do W=$((W+$(cat /sys/block/$N/$N$p/size)/2048)); done; [ "$(df -BM --output=avail "$K" | tail -1 | tr -dc 0-9)" -gt $((W+50)) ] || die "$W MB needed in $K"
+for p in $(seq 1 18); do echo "partition $p"; dd if=$D$p of="$K/p$p.img" bs=1M status=none; done
+{ for p in $(seq 1 18); do echo "MD_P$p=$(md5sum < "$K/p$p.img" | cut -d' ' -f1)"; done; echo "DATA_UUID=$(blkid -s UUID -o value ${D}24)"; echo "BOOT='$(read_boot)'"; } > "$K/nas.conf"
+sync; echo 3 > /proc/sys/vm/drop_caches; . "$K/nas.conf"; for p in $(seq 1 18); do v=MD_P$p; [ "$(md $p)" = "${!v}" ] || die "partition $p: the backup differs from the disk"; done
+(cd "$K" && sha256sum p*.img nas.conf > SHA256SUMS); sync; echo "BACKUP READY: $K (copy it to your computer now)"

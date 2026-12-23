@@ -1,0 +1,19 @@
+/dts-v1/;
+/plugin/;
+/ {
+	fragment@0 {
+		target-path = "/soc@0/bus@98000000";
+		__overlay__ {
+			#address-cells = <1>;
+			#size-cells = <1>;
+			gpu@50000 {
+				compatible = "realtek,rtd1295-mali", "arm,mali-t820";
+				reg = <0x50000 0x10000>;
+				interrupts = <0 67 4>, <0 68 4>, <0 66 4>;
+				interrupt-names = "job", "mmu", "gpu";
+				clocks = <0xdeadbe01 11>;	/* the clock node's phandle, filled in at load */
+				resets = <0x14 18>;		/* reset-controller@0 of the running tree, GPU */
+			};
+		};
+	};
+};

@@ -1,0 +1,12 @@
+[Unit]
+Description=Hardware video codecs of the RTD1295
+After=ssh.service smbd.service
+ConditionKernelVersion=6.18.70*
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/sbin/video-start
+
+[Install]
+WantedBy=multi-user.target

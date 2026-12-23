@@ -1,0 +1,10 @@
+[Unit]
+Description=Samba cache in RAM: the list of computers (browse.dat) kept waking the disk
+Before=smbd.service nmbd.service
+[Mount]
+What=tmpfs
+Where=/var/cache/samba
+Type=tmpfs
+Options=mode=755,size=16M
+[Install]
+WantedBy=local-fs.target

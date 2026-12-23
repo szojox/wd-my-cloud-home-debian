@@ -1,0 +1,20 @@
+/dts-v1/;
+/plugin/;
+/ {
+	fragment@0 {
+		target-path = "/soc@0/bus@98000000";
+		__overlay__ {
+			#address-cells = <1>;
+			#size-cells = <1>;
+			scaler@c000 {
+				compatible = "realtek,rtd1295-se";
+				reg = <0xc000 0x1000>;
+				interrupts = <0 20 4>;
+				
+				clocks = <0xdeadbe01 17>;	/* the clock node's phandle, filled in at load */
+				
+				resets = <0x14 22>;
+			};
+		};
+	};
+};
