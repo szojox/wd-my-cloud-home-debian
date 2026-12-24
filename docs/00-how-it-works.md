@@ -219,15 +219,18 @@ stateDiagram-v2
     A --> B: boot-ok, Debian is up
     A --> R: Debian does not mount
     A --> O: restart before boot-ok
+    O --> B: spare Debian is up (3 times at most)
     R --> O: restart
 ```
 
 | Disk | Value for slot A | What starts then |
 |---|---|---|
 | with Android | `0:F:0:;` | Android |
-| made by `install-empty` | `2:A:1:;` | the same Debian, with the spare kernel from slot A |
+| without Android (`install-empty`, `reclaim-android`) | `2:A:1:;` | the same Debian, with the spare kernel from slot A |
 
-The spare slot of a disk without Android keeps the kernel from the installation. If Debian starts from it, `boot-ok` leaves it selected and says so in the log, because the kernel in slot B has just failed.
+**With Android in slot A this net has a hole.** A power cut before `boot-ok` starts Android, and Android makes swap on partition 23 at every start, over Debian. [`reclaim-android`](12-permanent-debian.md) closes it.
+
+The spare slot of a disk without Android keeps the kernel from the installation, or from the day Android was removed. If Debian starts from it, `boot-ok` selects slot B again, because usually only the power has failed. After three such starts in a row it stays on slot A and says so in the log.
 
 One gap remains: a kernel that hangs **before** the initramfs has no chance to select the other slot. Then the USB stick helps, and a [trial boot](06-trial-boot.md) avoids the problem. Code: [`installer/init-disk`](../installer/init-disk), [`installer/keep-debian`](../installer/keep-debian).
 
@@ -254,7 +257,7 @@ flowchart TD
     classDef stop fill:#fee2e2,stroke:#b91c1c,color:#111827
 ```
 
-Until the last box the NAS still starts Android, because `bootConfig` points to slot A. A power cut in the middle costs you nothing but time.
+Until the last box the NAS still starts Android, because `bootConfig` points to slot A. (Android started after the first box makes its swap there again; the installation then simply starts from the beginning.) A power cut in the middle costs you nothing but time.
 
 Every image is read back from the disk after writing. The disk cache is dropped first, so the comparison is with the platters, not with memory.
 

@@ -9,7 +9,7 @@ set -euo pipefail; cd "$(dirname "$0")"; . /usr/local/lib/nas/common.sh; C=/srv/
 find_disk; check_layout; [ "$(findmnt -no SOURCE /)" = ${D}23 ] || die "the system does not run from partition 23"; not_mounted 1 4 6 8
 if [ "${1:-}" = --rollback ]; then
   (cd $C && sha256sum -c --quiet SHA256SUMS) || die "no good backup of the previous kernel"
-  for p in 8 6 4 1; do write_part $C/p$p.img $p; done; ! no_android || boot '2:B:1:;'; sync; echo "Previous kernel RESTORED, now: reboot"; exit 0
+  for p in 8 6 4 1; do write_part $C/p$p.img $p; done; ! no_android || { rm -f /var/lib/nas-slot-b-tries; boot '2:B:1:;'; }; sync; echo "Previous kernel RESTORED, now: reboot"; exit 0
 fi
 K=${1:?give the backup directory from step 1, or - on a disk without Android}; V=$(cat VERSION)
 sha256sum -c --quiet SHA256SUMS || die "package files are damaged"
@@ -21,5 +21,5 @@ rm -rf $C.new; mkdir $C.new; for p in 1 4 6 8; do dd if=$D$p of=$C.new/p$p.img b
 echo 3 > /proc/sys/vm/drop_caches; for p in 1 4 6 8; do [ "$(md $p)" = "$(md5sum < $C.new/p$p.img | cut -d' ' -f1)" ] || die "the backup of partition $p differs"; done; (cd $C.new && sha256sum p*.img > SHA256SUMS); rm -rf $C; mv $C.new $C; echo "previous kernel: $C"
 [ "$(uname -r)" = "$V" ] || rm -rf "/lib/modules/$V"; tar -xzf modules.tgz -C /usr --no-same-owner; cp "config-$V" "System.map-$V" /boot/; [ -e "/lib/modules/$V/modules.dep" ] || die "modules were not unpacked"; sync
 trap 'echo "ERROR while writing: do NOT restart, run $0 --rollback"' ERR EXIT
-write_part kernel-b.img 8; write_part dtb-b.img 6; write_part initramfs-disk.img 4; write_part fw_table-b.bin 1; ! no_android || boot '2:B:1:;'; sync; trap - ERR EXIT
+write_part kernel-b.img 8; write_part dtb-b.img 6; write_part initramfs-disk.img 4; write_part fw_table-b.bin 1; ! no_android || { rm -f /var/lib/nas-slot-b-tries; boot '2:B:1:;'; }; sync; trap - ERR EXIT
 echo "DONE. The new kernel starts after: reboot"

@@ -48,7 +48,7 @@ if sys.argv[1] == 'enc':
     run(f, bufs(f, 2, 1), bufs(f, 1, 1), [d[i:i + n] for i in range(0, len(d) - n + 1, n)], put, lambda m, l: g.write(m[:l]))
 else:
     d = open(sys.argv[2], 'rb').read(); cc = sys.argv[3]; g = open(sys.argv[4], 'wb'); f = os.open(device('rtd1295-jpeg-decoder'), os.O_RDWR)
-    p = [i for i in range(len(d) - 3) if d[i:i + 3] == b'\xff\xd8\xff' and (i == 0 or d[i - 2:i] == b'\xff\xd9')] + [len(d)]; pics = [d[a:b] for a, b in zip(p, p[1:])]; i = 2
+    p = [i for i in range(len(d) - 3) if d[i:i + 3] == b'\xff\xd8\xff' and (i == 0 or d[max(0, i - 64):i].rstrip(b'\0').endswith(b'\xff\xd9'))] + [len(d)]; pics = [d[a:b] for a, b in zip(p, p[1:])]; i = 2
     while d[i + 1] not in (0xc0, 0xc1, 0xc2): i += 2 + struct.unpack_from('>H', d, i + 2)[0]
     h, w = struct.unpack_from('>HH', d, i + 5); fmt(f, 2, w, h, 'JPEG', max(map(len, pics)) + 4096); m_out = bufs(f, 2, 1)
     m_out[0][:len(pics[0])] = pics[0]; q(f, 2, 0, len(pics[0])); fcntl.ioctl(f, STREAMON, struct.pack('<i', 2)); fcntl.ioctl(f, 0x40045613, struct.pack('<i', 2))   # the driver reads the header

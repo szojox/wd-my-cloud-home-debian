@@ -1,8 +1,14 @@
 #!/bin/bash
 # Runs after Debian has fully started from the disk: the next start uses slot B again.
-set -euo pipefail; . /usr/local/lib/nas/common.sh; find_disk
+set -euo pipefail; . /usr/local/lib/nas/common.sh; find_disk; T=/var/lib/nas-slot-b-tries
 [ "$(findmnt -no SOURCE /)" = ${D}23 ] || { echo "the system does not run from the disk, nothing changed"; exit 0; }
 systemctl is-active -q ssh && ip -4 addr show eth0 | grep -q inet || die "network or SSH does not work"
 S=$(cat /dev/.nas-slot 2>/dev/null || echo B)
-[ "$S" = B ] || { echo "Debian runs from the spare slot A: the last start from slot B failed. Slot A stays selected. After fixing slot B: update-kernel"; exit 0; }
+if [ "$S" = B ]; then rm -f $T
+else # The spare slot A runs, because the last start from slot B was cut short. Usually it was only the power, so slot B gets another chance.
+  # That is safe: every start from slot B selects slot A before anything else
+  n=$(cat $T 2>/dev/null || true); case "$n" in ''|*[!0-9]*) n=0;; esac
+  [ $n -lt 3 ] || { echo "slot B failed $n times in a row. Debian stays on the spare slot A. After fixing slot B (update-kernel): rm $T"; exit 0; }
+  echo $((n+1)) > $T; sync -f $T; echo "Debian runs from the spare slot A, trying slot B again next time ($((n+1)) of 3)"
+fi
 boot '2:B:1:;'

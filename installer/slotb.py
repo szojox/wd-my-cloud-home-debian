@@ -1,18 +1,27 @@
 # Creates the boot table and simulates the boot loader (logic read from its code) for both slots.
 # slotb.py <backup: p1.img...p7.img> <new files> <output>       factory disk: adds slot B entries, Android stays in slot A
 # slotb.py --empty <new files> <output>                         empty disk: Debian in both slots, no Android
-# slotb.py --replace <p1.img p2.img p3.img p5.img> <new files> <output>   disk made with --empty: replaces slot B only
+# slotb.py --replace <p1.img p2.img p3.img p5.img> <new files> <output>   disk without Android: replaces slot B only
+# slotb.py --spare <p1.img p4.img p6.img p8.img> <output>       Android's slot A becomes a copy of slot B; also writes the files for it
 # New files: kernel-b.img, dtb-b.img, initramfs-disk.img (and initramfs-a.img). Output: fw_table-b.bin
-import struct,sys,zlib
+import gzip,struct,sys,zlib
 a=sys.argv[1:]; MODE=a.pop(0)[2:] if a and a[0].startswith('--') else 'factory'
-assert MODE in ('factory','empty','replace') and len(a)==(2 if MODE=='empty' else 3), 'usage: see the top of this file'
-W=None if MODE=='empty' else a.pop(0); P,O=a; rd=lambda p:open(p,'rb').read()
+assert MODE in ('factory','empty','replace','spare') and len(a)==(2 if MODE in ('empty','spare') else 3), 'usage: see the top of this file'
+W=None if MODE=='empty' else a.pop(0); P,O=(None,*a) if MODE=='spare' else a; rd=lambda p:open(p,'rb').read()
 SEC={2:2048,3:67584,4:133120,5:198656,6:200704,7:202752,8:210944}; LIM={2:32<<20,3:32<<20,4:32<<20,5:1<<20,6:1<<20,7:4<<20,8:32<<20}
 AK,AD,AR=0x03000000,0x01f00000,0x02200000                       # kernel, DTB and initramfs addresses in RAM
-kern,dtb,rfs=rd(P+'/kernel-b.img'),rd(P+'/dtb-b.img'),rd(P+'/initramfs-disk.img')
+if P: kern,dtb,rfs=rd(P+'/kernel-b.img'),rd(P+'/dtb-b.img'),rd(P+'/initramfs-disk.img')
 u32=lambda b,o:struct.unpack_from('<I',b,o)[0]
 def entry(t,o,kind,addr,n,d): struct.pack_into('<BBIIIIII6s',t,o,kind,0x80,0,addr,SEC[n]*512,len(d),(len(d)+511)//512*512,sum(d)&0xffffffff,b'\0'*6)
 def checksum(t): return sum(t[12:0x20+u32(t,0x18)+u32(t,0x1c)])&0xffffffff
+def places(t): return {t[o]:o for o in range(0xe0,0xe0+u32(t,0x1c),32)}      # file type -> its entry
+GOLD={0x1f,0x20,0x21,0x22,0x25}                                              # factory entries that stay in the table, never used here
+def for_slot_a(rfs): # the same initramfs with /etc/slot = A, added as a second archive (the kernel unpacks both)
+    old=zlib.decompress(rfs,31); assert b'no-android' in old,'the initramfs in slot B is too old: it does not know disks without Android. First install a new kernel package (update-kernel)'
+    assert len(old)%4==0; pad=lambda b:b+bytes(-len(b)%4); new=b''
+    for name,mode,d in ((b'etc/slot',0o100644,b'A\n'),(b'TRAILER!!!',0,b'')):
+        new+=pad(b'070701'+b''.join(b'%08X'%x for x in (0,mode,0,0,1,0,len(d),0,0,0,0,len(name)+1,0))+name+b'\0')+pad(d)
+    z=gzip.compress(old+new,9,mtime=0); assert len(z)<=4<<20,'the initramfs for slot A is too large'; return z.ljust(4<<20,b'\0')
 if MODE=='empty':
     # header and the four area descriptions, the same as on a factory disk; then only our own entries, no GOLD
     t=bytearray(8192); t[:8]=b'VERONA__'; struct.pack_into('<IIIII',t,0xc,1,0,0x400,0xc0,6*32)
@@ -27,10 +36,19 @@ else:
         assert u32(t,0x1c)==0x160, 'unknown table'; assert not any(t[0x240:0x400]), 'the place for the new entry is taken'
         assert t[0x1a0]==3 and u32(t,0x1aa)==SEC[6]*512 and t[0x1e0]==5 and u32(t,0x1ea)==SEC[4]*512
         entry(t,0x1a0,3,AD,6,dtb); entry(t,0x1e0,5,AR,4,rfs); entry(t,0x240,0x2b,AK,8,kern); struct.pack_into('<I',t,0x1c,0x180); nr=(2,3,5,7)
+    elif MODE=='spare':
+        at=places(t); assert set(at)-GOLD-{7}=={2,3,4,5,6,0x2b}, 'there is no Debian in slot B'
+        def used(kind,n): off,ln,_,cs=struct.unpack_from('<IIII',t,at[kind]+10); d=rd(f'{W}/p{n}.img')[:ln]; assert off==SEC[n]*512 and len(d)==ln and sum(d)&0xffffffff==cs,f'partition {n} does not match the boot table'; return d
+        kern,dtb,rfs=used(0x2b,8),used(3,6),used(5,4); rfa=for_slot_a(rfs)
+        if 7 in at: # Android's audio firmware: slot B starts without one, so does the copy
+            end=0xe0+u32(t,0x1c); t[at[7]:end]=t[at[7]+32:end]+bytes(32); struct.pack_into('<I',t,0x1c,u32(t,0x1c)-32); at=places(t)
+        entry(t,at[2],2,AK,2,kern); entry(t,at[4],4,AD,5,dtb); entry(t,at[6],6,AR,3,rfa); nr=()
+        for f,d in (('kernel-a',kern),('dtb-a',dtb),('initramfs-a',rfa)): open(f'{O}/{f}.img','wb').write(d)
     else:
-        assert [t[0xe0+i*32] for i in range(u32(t,0x1c)//32)]==[2,4,6,3,5,0x2b], 'this table was not made by --empty'
-        entry(t,0x140,3,AD,6,dtb); entry(t,0x160,5,AR,4,rfs); entry(t,0x180,0x2b,AK,8,kern); nr=(2,3,5)
+        at=places(t); assert set(at)-GOLD=={2,3,4,5,6,0x2b}, 'this table is not from a disk without Android'
+        entry(t,at[3],3,AD,6,dtb); entry(t,at[5],5,AR,4,rfs); entry(t,at[0x2b],0x2b,AK,8,kern); nr=(2,3,5)
     part={n:rd(f'{W}/p{n}.img') for n in nr}; part.update({4:rfs,6:dtb,8:kern})
+    if MODE=='spare': part.update({2:kern,3:rfa,5:dtb})
 struct.pack_into('<I',t,8,checksum(t))
 for n,d in part.items(): assert len(d)<=LIM[n],f'file for partition {n} is too large'
 def start(slot):

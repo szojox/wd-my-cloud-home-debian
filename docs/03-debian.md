@@ -11,7 +11,8 @@ As a diagram: [13. A disk that can sleep](00-how-it-works.md#13-a-disk-that-can-
 | Firewall | nftables: full access from the home network, everything else dropped |
 | Samba | `data` share, SMB2 and newer. Set the password yourself: `smbpasswd -a <account>` |
 | Data | `/srv/data`, **read-only** at first. `data-writable` makes it writable permanently |
-| Memory | swap in compressed RAM (zram) |
+| Memory | swap in compressed RAM (zram). [A swap file](12-permanent-debian.md#optional-a-swap-file) is optional |
+| Space | package cache, Chromium, `/opt` and `/home` are on the data partition once that is writable: [`big-dirs`](12-permanent-debian.md#more-space-without-removing-android) |
 | Updates | automatic, during the day, so that the disk is not woken at night |
 
 Files on the data partition are owned by Android accounts. The Samba account needs access to them: check the numbers with `ls -ln /srv/data` and, if needed, change the account's number (`usermod -u`) instead of changing the owner of every file.
@@ -29,6 +30,12 @@ The system is on the same platters as the data, so it has to be quiet:
 - small files that are written all the time are in RAM: Samba's logs and list of computers, the time synchronisation stamp and, when you install Tailscale, its log.
 
 A computer that has the share mapped as a drive looks at it from time to time. As long as the directory is in the NAS memory this does not wake the disk, so directories are kept there longer (`vfs_cache_pressure`). Opening files and folders not seen before wakes it, of course.
+
+After a crash, look at the journal of the previous start. While the disk is in use anyway, a copy is saved every few minutes; the last five starts are kept:
+
+```
+ls -t /var/log/ram-journal; journalctl -D /var/log/ram-journal/<directory> -e
+```
 
 If the disk still wakes up, `/run/disk-sleep.log` shows when. To see who does it:
 

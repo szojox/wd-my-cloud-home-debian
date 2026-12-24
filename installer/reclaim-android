@@ -1,0 +1,110 @@
+#!/bin/bash
+# Makes Debian permanent: Android's slot A becomes a spare copy of Debian, and Debian gets the 4.3 GB of Android's partitions.
+#   reclaim-android          checks only, says what is done and what comes next
+#   reclaim-android --yes    does the next step. There is NO way back to Android from the disk afterwards
+# Steps:  1. slot A = copy of slot B      2. system moved to the start of Android's space, restart      3. the system partition grows to 6.3 GB
+# In Debian running from the disk every --yes does one step. In Debian started from the USB stick one --yes does all of them.
+# Your data (partition 24) and the boot loader are never written. The old system stays intact until step 3.
+set -euo pipefail; cd "$(dirname "$(readlink -f "$0")")"; . ./common.sh; LOG=/run/reclaim-android.log
+START=499712; OLD=9609216; ROOM=$((OLD-START))          # sectors: partition 19, factory partition 23, Android's space between them
+case "${1:-}" in ''|--yes) YES=${1:-};; *) sed -n '2,8s/^# \{0,1\}//p' "$0"; exit 1;; esac
+[ "$(id -u)" = 0 ] || die "run this as root"
+
+# A lost SSH connection must not interrupt the writing: the work runs in its own session, this one only shows its log
+if [ -n "$YES" ] && [ -z "${RECLAIM_DETACHED:-}" ]; then
+  exec 8>/run/reclaim-android.lock; flock -n 8 || die "it is already running, see $LOG"; : > $LOG
+  RECLAIM_DETACHED=1 setsid "$PWD/reclaim-android" --yes </dev/null >>$LOG 2>&1 & p=$!; exec 8>&-
+  tail -n +1 --pid=$p -f $LOG & t=$!; k=0; wait $p || k=$?; wait $t || true; exit $k
+fi
+
+find_disk; B=${TEST_WHOLE_DISK:-$D}; S=$(blockdev --getsz $B); W=$(mktemp -d); T=; Z=; NEW=; STOPPED=
+finish() { k=$?; set +e; [ -z "$T" ] || { umount $T 2>/dev/null; rmdir $T; }; [ -z "$Z" ] || { umount $Z 2>/dev/null; rmdir $Z; }; [ -z "$NEW" ] || losetup -d $NEW; rm -rf "$W"
+  [ -z "$STOPPED" ] || systemctl start $STOPPED; [ $k = 0 ] || echo "Stopped with an error. After fixing the cause run the same command again"; exit $k; }
+trap finish EXIT
+R=$(findmnt -no SOURCE /); case "$R" in ${D}23) FROM=disk;; /dev/loop0) FROM=stick;; *) die "run this in Debian started from the NAS disk or from the USB stick (now: $R)";; esac
+[ "$(head -c 8 ${D}1 | tr -d '\0')" = VERONA__ ] || die "partition 1 is not this device's boot table"
+
+mkdir $W/factory $W/debian; python3 gpt.py $S $W/factory; python3 gpt.py --debian $S $W/debian
+table() { for x in factory debian; do ! cmp -s $W/$x/gpt-start.bin <(head -c 17408 $B) || { echo $x; return; }; done; echo unknown; }
+write_table() { # everything that differs is in the first 4096 bytes: one write, one physical sector. The last sector is only a backup of the header
+  cmp -s <(tail -c +4097 $W/factory/gpt-start.bin) <(tail -c +4097 $W/debian/gpt-start.bin) || die "gpt.py: a difference outside the first 4096 bytes"
+  dd if=$W/debian/gpt-start.bin of=$B bs=4096 count=1 conv=notrunc,fsync status=none
+  dd if=$W/debian/gpt-end.bin of=$B bs=512 seek=$((S-1)) conv=notrunc,fsync status=none; echo 3 > /proc/sys/vm/drop_caches; [ "$(table)" = debian ] || die "the partition table reads back different. Do NOT restart, run this command again"; }
+reread() { ! mountpoint -q /srv/data || umount /srv/data || die "something uses /srv/data"; blockdev --rereadpt $B; for i in $(seq 1 20); do [ -b ${D}23 ] && [ -b ${D}24 ] && break; sleep 0.5; done; check_layout; wide || die "the kernel did not take the new partition table, restart from the stick and run this again"; }
+label() { blkid -p -s LABEL -o value "$@" 2>/dev/null || true; }
+fs_sectors() { # -> F
+  F=$(dumpe2fs -h ${D}23 2>/dev/null | awk -F: '/^Block count/{c=$2} /^Block size/{b=$2} END{printf "%d", c*b/512}') || F=0; [ "${F:-0}" -gt 1000000 ] || die "cannot read the size of the file system"; }
+grown() { fs_sectors; [ $(($(cat /sys/class/block/${N}23/size)-F)) -lt 262144 ]; }       # 128 MB: a last group that is too small stays unused
+
+look() { # -> NEXT
+  GPT=$(table); [ $GPT != unknown ] || die "the partition table is neither the factory one nor ours"
+  if [ $GPT = debian ] && ! wide; then NEXT=restart; return; fi
+  check_layout; [ $GPT = factory ] || wide || die "the partitions in use differ from the table on the disk"
+  if [ $GPT = factory ] && [ $FROM = stick ] && no_android && [ "$(label ${D}23)" != nas-root ] && [ "$(label -O $((START*512)) $B)" = nas-root ]; then NEXT=repair
+  elif [ "$(label ${D}23)" != nas-root ]; then die "Debian is not on partition 23. Install it first (nas-install)"
+  elif ! no_android; then NEXT=slot; elif [ $GPT = factory ]; then NEXT=move; elif ! grown; then NEXT=grow; else NEXT=nothing; fi; }
+
+ready() { # nothing is written before all of this is true
+  smart; ! grep -q "^${D}" /proc/swaps || die "swap on the NAS disk is in use"
+  if ! wide; then not_mounted 19 20 21 22; for p in 19 20 21 22; do u=$(blkid -p -s UUID -o value $D$p || true); ! grep -qE "^(${D}$p${u:+|UUID=\"?$u}) " /etc/fstab || die "partition $p (Android) is in /etc/fstab"; done; fi
+  not_mounted 1 2 3 4 5 6 8 18
+  if [ $FROM = stick ]; then not_mounted 23; return; fi
+  [ "$(cat /dev/.nas-slot 2>/dev/null || echo B)" = B ] || die "Debian runs from the spare slot A. Restart first: it goes back to slot B by itself. If it does not, see: systemctl status boot-ok"
+  [ "$(read_boot)" = '2:B:1:;' ] || die "slot B is not selected for the next start. It is selected about a minute after Debian has started; if not, see: systemctl status boot-ok"
+  [ $NEXT != slot ] || [ "$({ gzip -dc ${D}8 2>/dev/null || true; } | grep -acF "$(cat /proc/version)")" != 0 ] || die "the kernel in slot B is not the one running now. Restart first, only a kernel that has proved itself may be copied"; }
+
+slot() {
+  echo "[1/3] slot A: a copy of slot B instead of Android"; for p in 1 4 6 8; do cat $D$p > $W/p$p.img; done; python3 slotb.py --spare $W $W
+  [ -n "$YES" ] || return 0
+  # Until the marker is written a failed start selects slot A as before. Slot B, which is running, is not touched
+  write_part $W/kernel-a.img 2; write_part $W/dtb-a.img 5; write_part $W/initramfs-a.img 3; write_part $W/fw_table-b.bin 1
+  M=$(mktemp -d); mount -t vfat -o sync ${D}18 $M; echo yes > $M/no-android; umount $M; rmdir $M; no_android || die "partition 18 was not written"
+  rm -f $W/*.img; echo "Android does not start any more. Slot A holds a spare Debian"; }
+
+no_packages() { # the locks, not the process names: unattended-upgrades always has an idle process
+  [ $FROM = stick ] || python3 -c 'import fcntl, os, sys
+for f in "/var/lib/dpkg/lock-frontend", "/var/lib/dpkg/lock":
+    if os.path.exists(f): fcntl.lockf(open(f, "r+"), fcntl.LOCK_EX | fcntl.LOCK_NB)' 2>/dev/null || die "packages are being installed, wait until that ends"; }
+
+move() {
+  echo "[2/3] system: to the start of Android's space"; Z=$(mktemp -d); if [ $FROM = disk ]; then mount --bind / $Z; else mount -o ro ${D}23 $Z; fi
+  U=$(df -BM --output=used $Z | tail -1 | tr -dc 0-9); [ $U -lt 4000 ] || die "system too large: $U MB"; echo "system: $U MB"
+  no_packages
+  [ -n "$YES" ] || return 0
+  NEW=$(losetup -f --show -o $((START*512)) --sizelimit $((ROOM*512)) $B); T=$(mktemp -d)
+  mkfs.ext4 -q -F -L nas-new -m 1 -O ^orphan_file $NEW; mount $NEW $T       # "nas-new" until it is complete
+  C="rsync -aHAX --numeric-ids --delete --exclude=/lost+found"; $C $Z/ $T/
+  if [ $FROM = disk ]; then for s in apt-daily.timer apt-daily-upgrade.timer unattended-upgrades cron smbd nmbd smartmontools cockpit.socket cockpit; do ! systemctl -q is-active $s || STOPPED="$STOPPED $s"; done; [ -z "$STOPPED" ] || systemctl stop $STOPPED
+    no_packages; $C $Z/ $T/; fi
+  umount $T; echo 3 > /proc/sys/vm/drop_caches; mount -o ro $NEW $T         # compared with what is really on the disk
+  rsync -aHAXncO --numeric-ids --delete --out-format='%n' --exclude=/lost+found --exclude=/var/log --exclude=/var/cache --exclude=/var/lib/systemd --exclude=/var/lib/tailscale --exclude=/var/lib/smartmontools $Z/ $T/ > $W/differences
+  [ ! -s $W/differences ] || { head $W/differences; die "the copied system differs from the original"; }
+  mount -o remount,rw $T; [ ! -f $T/usr/local/lib/nas/common.sh ] || install -m644 common.sh $T/usr/local/lib/nas/common.sh       # it has to know the new layout
+  umount $T; rmdir $T; T=; umount $Z; rmdir $Z; Z=; e2fsck -fn $NEW >/dev/null 2>&1 || die "file system error in the copy"
+  e2label $NEW nas-root; blockdev --flushbufs $NEW; losetup -d $NEW; NEW=; sync; [ "$(label -O $((START*512)) $B)" = nas-root ] || die "the copy cannot be read back"
+  write_table; sync; echo "system copied and compared, the partition table now points to the copy"; }
+
+grow() {
+  echo "[3/3] system partition: 4.3 GB -> 6.3 GB"; [ -n "$YES" ] || return 0
+  # the old system lay in the part that is still unused: its superblock must not look like a second Debian later
+  fs_sectors; [ $F -gt $ROOM ] || dd if=/dev/zero of=$B bs=4096 seek=$((OLD/8)) count=1 conv=notrunc,fsync status=none
+  [ $FROM = disk ] || { e2fsck -fp ${D}23 >/dev/null || [ $? = 1 ]; }
+  resize2fs ${D}23 >$W/resize 2>&1 || { cat $W/resize; die "the file system did not grow. Nothing is lost, it only keeps its present size"; }; grown || die "the file system did not grow"
+  dd if=$W/debian/gpt-end.bin of=$B bs=512 seek=$((S-1)) conv=notrunc,fsync status=none; sync; }
+
+[ -z "$YES" ] || { exec 9<$B; flock -w 30 -x 9 || die "another program keeps the disk $B locked"; }       # until the end: udev leaves a locked disk alone, otherwise the partitions vanish for a moment after a write
+look; echo "Disk $B, Debian runs from the $FROM."
+while :; do
+  case $NEXT in
+    nothing) echo "DONE. Debian has the whole system area, there is no Android on this disk. Nothing left to do"; exit 0;;
+    restart) echo "The system has been moved. Now: reboot"; exit 0;;
+    repair) ready; echo "The partition table is the factory one again, Debian's own one is missing"; [ -z "$YES" ] || { write_table; reread; boot '2:B:1:;'; echo "partition table REPAIRED"; };;
+    *) ready; $NEXT;;
+  esac
+  [ -n "$YES" ] || { [ $NEXT != slot ] || echo "After this step there is NO way back to Android from the disk."; [ $NEXT != move ] || [ $FROM = stick ] || echo "The NAS restarts by itself at the end of this step."; echo "CHECK OK, nothing written. To do it: $0 --yes"; exit 0; }
+  if [ $FROM = disk ]; then case $NEXT in
+    slot) echo "Step 1 of 3 DONE. Next: $0 --yes"; exit 0;;
+    move) STOPPED=; echo "Step 2 of 3 DONE, restarting now. Afterwards: $0 --yes"; systemctl reboot; exit 0;; esac
+  elif [ $NEXT = move ]; then reread; fi
+  look
+done

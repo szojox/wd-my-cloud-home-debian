@@ -36,13 +36,15 @@ It recognises the disk and asks about everything else: name, address (fixed or a
 
 | Disk | What the wizard does |
 |---|---|
-| with the factory Android | makes the backup, then installs into slot B. With `usb-wizard.sh` a checked copy of the backup lands on your computer before anything is written. Your data and Android stay |
+| with the factory Android | asks **Try it first** or **For good**. Makes the backup, then installs into slot B. With `usb-wizard.sh` a checked copy of the backup lands on your computer before anything is written. Your data stays. Android stays only with "Try it first"; "For good" [removes it](12-permanent-debian.md) at once, after you type the last characters of the serial number |
 | empty, or with other contents | erases the **whole disk**. You have to type its serial number |
 | made earlier by this installer | reinstalls the system and keeps the data partition |
 
 A lost connection does not interrupt the writing. Run `nas-install` again to see how it went; the log is in `/run/installer/log.txt`. `nas-install --demo` is a demonstration that writes nothing, and `nas-install --answers <file.json>` installs without questions.
 
 The same steps with separate commands are in [Everything by hand](09-by-hand.md).
+
+After "Try it first", use Debian for a few days and then [make it permanent](12-permanent-debian.md). Do not leave it half way: with Android still in slot A, a power cut during a start is enough to lose Debian.
 
 ## 3. Kernel update
 
@@ -54,6 +56,6 @@ On the computer, after a build: `bash installer/kernel-package.sh`. Copy `output
 reboot
 ```
 
-On a disk without Android there is no `nas-backup`; write `-` in its place. Slot A keeps the kernel from the installation.
+On a disk without Android there is no `nas-backup` to give; write `-` in its place. Slot A keeps the kernel it has.
 
 To roll back: `./update-kernel --rollback`. Do a [trial boot](06-trial-boot.md) first: a kernel that hangs before the initramfs keeps slot B in a loop, and then only the USB stick helps.

@@ -1,0 +1,2 @@
+# Directories kept on the data partition, see big-dirs. Only what Debian can start without.
+BIG_DIRS="/var/cache/apt /var/lib/apt/lists /usr/lib/chromium /opt /home"

@@ -1,0 +1,13 @@
+[Unit]
+Description=Large directories on the data partition
+RequiresMountsFor=/var/cache /var/lib
+After=srv-data.mount nas-disk.service
+Before=systemd-user-sessions.service apt-daily.service apt-daily-upgrade.service
+ConditionPathIsMountPoint=/srv/data
+ConditionPathIsReadWrite=/srv/data
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/sbin/big-dirs start
+[Install]
+WantedBy=multi-user.target

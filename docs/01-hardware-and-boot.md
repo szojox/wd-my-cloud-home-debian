@@ -37,8 +37,10 @@ Everything needed to start the board is in the SPI flash, so a new disk needs on
 | 9–17 | other Android files and GOLD copies | unchanged |
 | 18 | FAT with the `bootConfig` file | 8 bytes |
 | 19–22 | Android system and data | unchanged |
-| 23 | Android swap, 2 GB, from sector 9609216 | Debian |
+| 23 | Android swap, 2 GB, from sector 9609216. Android runs `mkswap` on it **at every start** | Debian |
 | 24 | **your data**, ext4, from sector 13803520 | unchanged |
+
+After [`reclaim-android`](12-permanent-debian.md) partitions 2, 3 and 5 hold a spare copy for Debian, 19–22 are gone and 23 starts at sector 499712.
 
 ## bootConfig
 
@@ -52,7 +54,7 @@ Exactly 8 bytes including the newline.
 
 U-Boot never returns to slot A by itself, because it does not decrease the attempt counter. That is why our initramfs writes `0:F:0:;` first thing, and the `boot-ok` service restores `2:B:1:;` only once Debian is up and the network and SSH work.
 
-On a **disk without Android** both slots hold Debian. Then the initramfs writes `2:A:1:;` instead, slot A being a spare copy of the kernel, and `boot-ok` restores `2:B:1:;` only after a good start from slot B. Partition 18 of such a disk has a file named `no-android`, which tells the scripts that there is no Android to return to.
+On a **disk without Android** both slots hold Debian. Then the initramfs writes `2:A:1:;` instead, slot A being a spare copy of the kernel, and `boot-ok` restores `2:B:1:;` after a good start, from slot A at most three times in a row. Partition 18 of such a disk has a file named `no-android`, which tells the scripts that there is no Android to return to.
 
 The spare slot helps when the kernel starts but Debian does not come up. A kernel that hangs before the initramfs does not get as far as switching the slot, and then you need the USB stick.
 

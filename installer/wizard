@@ -177,7 +177,8 @@ def step_start(e, o, d):
         f"  Disk    {d['model']}, {d['gb']} GB, serial {d['serial']}", '  Found   ' + {'factory': 'the factory system (Android) with its data partition', 'ours': 'Debian from this installer, without Android', 'empty': 'an empty disk', 'in_use': K['warn'] + 'a disk with something on it' + K['reset']}[d['state']],
         '', K['quiet'] + 'The boot loader on the board is never touched. If anything goes wrong, the NAS still starts from this stick.' + K['reset']], 'Enter start   Ctrl+C quit')
 def step_disk(e, o, d):
-    erase = ('empty', 'Erase the disk', 'a new partition table, Debian in both boot slots, all the remaining space for data. EVERYTHING on this disk is lost'); choices = {'factory': [('factory', 'Next to Android', 'Debian goes to the unused boot slot. Your data and Android stay as they are')],
+    erase = ('empty', 'Erase the disk', 'a new partition table, Debian in both boot slots, all the remaining space for data. EVERYTHING on this disk is lost'); choices = {'factory': [('factory', 'Try it first', 'Debian goes to the unused boot slot, Android stays as a way back. Later one command makes Debian permanent: reclaim-android'),
+        ('permanent', 'For good', 'Debian replaces Android and gets its 4.3 GB. Your data stays, but there is NO way back to Android')],
         'ours': [('system', 'Reinstall Debian', 'new system, the data partition stays'), erase]}.get(d['state'], [erase])
     while True:
         text = {'factory': 'This disk has the factory layout. A backup of its boot partitions goes to the USB stick first.', 'in_use': 'On the disk now:\n' + '\n'.join('  ' + x for x in d['found'].splitlines()[:8]), 'ours': 'This disk was made by this installer.', 'empty': f"The data partition takes all the space after the first 7 GB: about {d['gb'] - 7} GB."}[d['state']]
@@ -185,6 +186,10 @@ def step_disk(e, o, d):
         if w is BACK: return w
         if w == 'empty' and o.get('confirmed') != d['serial']:
             tail = d['serial'][-4:]; r = e.fields('Erase this disk?', f"{d['model']}, {d['gb']} GB, serial {d['serial']}\nAll files on it will be lost, and it cannot be undone. To confirm, type the last 4 characters of the serial number.", [('p', 'last 4 characters', lambda x, _: None if x.upper() == tail.upper() else 'These are not the last 4 characters of this serial number.', False)], {})
+            if r is BACK: continue
+            o['confirmed'] = d['serial']
+        if w == 'permanent' and o.get('confirmed') != d['serial']:
+            tail = d['serial'][-4:]; r = e.fields('Remove Android for good?', f"{d['model']}, {d['gb']} GB, serial {d['serial']}\nYour data partition is not touched. Android itself is erased, and it cannot be started from this disk any more. If you are not sure, go back and try Debian first. To confirm, type the last 4 characters of the serial number.", [('p', 'last 4 characters', lambda x, _: None if x.upper() == tail.upper() else 'These are not the last 4 characters of this serial number.', False)], {})
             if r is BACK: continue
             o['confirmed'] = d['serial']
         o['disk'] = w; o['serial'] = d['serial']; return
@@ -230,14 +235,14 @@ def step_account(e, o, d):
         o['account'], o['password'] = r['account'], r['password']; return
 def step_data(e, o, d):
     while True:
-        if o['disk'] == 'factory':
+        if o['disk'] in ('factory', 'permanent'):
             w = e.choose('Your data', 'The data partition from Android stays. How should Debian mount it?', [(False, 'Read-only', 'look around first. Later one command makes it writable: data-writable'), (True, 'Writable', 'full access at once')], o['writable'])
             if w is BACK: return w
             o['writable'] = w
         else: o['writable'] = True
         w = e.choose('Disk spin-down', 'After how long without use should the disk stop? A stopped disk is quiet and saves energy, but needs a few seconds to start.', [(10, '10 minutes', ''), (20, '20 minutes', 'recommended'), (60, '1 hour', ''), (180, '3 hours', ''), (0, 'Never', 'for an SSD, or when something uses the disk all the time')], o['spindown'])
         if w is BACK:
-            if o['disk'] == 'factory': continue
+            if o['disk'] in ('factory', 'permanent'): continue
             return w
         o['spindown'] = w; return
 def step_led(e, o, d):
@@ -250,13 +255,13 @@ def step_extras(e, o, d):
     fw = d.get('fw'); o['firmware'] = fw or ''; z = {'/media': 'the USB stick', '/usr/l': 'this installer'}.get((fw or '')[:6], 'the factory system')
     r = e.toggles('Extras', '', [('updates', 'Security updates', 'installed automatically, during the day', True),
         ('video', 'Hardware video', 'H.264 encoder, decoders for H.264, HEVC, VP9, MPEG-2 and MPEG-4, JPEG, image scaler, Mali GPU', True),
-        ('film', 'Rendering films', 'HyperFrames projects to H.264 on the NAS alone. Takes 0.6 GB of the system partition', True),
+        ('film', 'Rendering films', 'HyperFrames projects to H.264 on the NAS alone. Takes 0.6 GB, about half of it on the data partition', True),
         ('fw_download', 'Newer codec firmware', 'from the Banana Pi repository on GitHub. ' + (f'Off: the files from {z}' if fw else 'Without it H.264, HEVC and MPEG do not work'), True)], {k: o[k] for k in ('updates', 'video', 'film', 'fw_download')})
     if r is BACK: return r
     o.update(r)
 def summary(o, d):
     led = dict((a, b) for a, b, _ in LEDS)[o['led']]; yes = lambda x: 'yes' if x else 'no'
-    return [('Disk', {'factory': 'next to Android, your data stays', 'system': 'reinstall Debian, your data stays', 'empty': K['bad'] + f"ERASE {d['model']} {d['gb']} GB ({d['serial']})" + K['reset']}[o['disk']]), ('Name, time zone', f"{o['name']}, {o['timezone']}"),
+    return [('Disk', {'factory': 'next to Android, your data stays', 'permanent': K['warn'] + 'REMOVES Android for good, your data stays' + K['reset'], 'system': 'reinstall Debian, your data stays', 'empty': K['bad'] + f"ERASE {d['model']} {d['gb']} GB ({d['serial']})" + K['reset']}[o['disk']]), ('Name, time zone', f"{o['name']}, {o['timezone']}"),
         ('Address', (o['address'] + ', gw ' + o['gateway'] if o['addressing'] == 'fixed' else 'from the router (DHCP)') + (', MTU 9000' if o['mtu'] != 1500 else '')), ('Access from', o['lan']), ('Extra SSH key', yes(o['ssh_keys'])), ('Windows shares', yes(o['samba'])), ('Web panel', yes(o['panel']))] + \
         ([('Account', o['account'])] if o['samba'] or o['panel'] else []) + [('Data', 'writable' if o['writable'] else 'read-only at first'), ('Spin-down', f"after {o['spindown']} min" if o['spindown'] else 'never'), ('LED', led), ('Security updates', yes(o['updates'])), ('Hardware video', 'no' if not o['video'] else ('yes, firmware from Banana Pi' if o['fw_download'] else 'yes' if o['firmware'] else 'yes, without H.264, HEVC and MPEG') + (', films' if o['film'] else ''))]
 def step_summary(e, o, d):
@@ -268,7 +273,7 @@ DEFAULTS = dict(name='nas', timezone='Europe/Warsaw', addressing='fixed', mtu=15
 def install(e, o, d):
     if not DEMO:
         with open(os.open(ANSWERS_FILE, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), 'w') as f: json.dump(o, f)
-    if o['disk'] == 'factory':
+    if o['disk'] in ('factory', 'permanent'):
         if not d['backup']:
             b = e.run('Backup', [('Backup of the boot partitions to the USB stick', ['./1-backup'])])
             if b: return b
@@ -276,7 +281,7 @@ def install(e, o, d):
         # usb-wizard.sh on the computer fetches the backup by itself and leaves this file
         fetched = os.environ.get('COMPUTER') and not DEMO and not e.run('Backup', [('Copying the backup to your computer', ['bash', '-c', 'for i in $(seq 1 600); do [ ! -e /run/installer/backup-ok ] || { echo "copied and checked"; exit 0; }; sleep 1; done; exit 1'])])
         if not fetched and e.message('Copy the backup to your computer', ['The backup of the boot partitions is on the USB stick. You need it to return to the factory state and for every kernel update, so keep a second copy.', '', 'On your computer, in another window:', '', f"  {K['bold']}scp -r root@{ip}:/media/usb-stick/nas-backup .{K['reset']}", '', 'The next step writes to the disk.'], 'Enter continue   Esc stop here, nothing is written') is BACK: raise QUIT
-        return e.run('Installation', [('Boot table for this disk', ['./2-prepare']), ('Check, nothing is written', ['./3-install']), ('Installation', ['./3-install', '--yes'])])
+        return e.run('Installation', [('Boot table for this disk', ['./2-prepare']), ('Check, nothing is written', ['./3-install']), ('Installation', ['./3-install', '--yes'])] + ([('Removing Android', ['./reclaim-android', '--yes'])] if o['disk'] == 'permanent' else []))
     return e.run('Installation', [('Check, nothing is written', ['./install-empty']), ('Installation', ['./install-empty', '--erase' if o['disk'] == 'empty' else '--system', d['serial']])])
 
 def main():
@@ -289,7 +294,7 @@ def main():
     o['fw_download'] = not d.get('fw')
     if '--answers' in sys.argv:
         o.update(json.load(open(sys.argv[sys.argv.index('--answers') + 1]))); o['firmware'] = o['firmware'] or d.get('fw', '')
-        if o['disk'] == 'empty' and o.get('serial') != d['serial']: sys.exit(f"STOP: the answers say to erase the disk {o.get('serial')}, but this one is {d['serial']}")
+        if o['disk'] in ('empty', 'permanent') and o.get('serial') != d['serial']: sys.exit(f"STOP: the answers say to erase the disk or Android on it, {o.get('serial')}, but this one is {d['serial']}")
         if (o['samba'] or o['panel']) and not o['password']: sys.exit('STOP: add "password" (the account password) to the answers')
     elif not sys.stdin.isatty(): sys.exit('The wizard needs a terminal: ssh -t root@<address> nas-install')
     error = None
@@ -301,7 +306,7 @@ def main():
             e.nr = len(STEPS) - 1; error = install(e, o, d)
             if not error:
                 ip = o['address'].split('/')[0] if o['addressing'] == 'fixed' else o['name']; warnings = [] if DEMO else [x.strip() for x in open('/run/installer/log.txt') if 'WARNING' in x]
-                w = [K['good'] + ZN['ok'] + ' Debian is on the disk.' + K['reset'], '', f"  SSH      ssh root@{ip}"] + ([f'  Shares   \\\\{ip}\\data   user {o["account"]}'] if o['samba'] else []) + ([f'  Panel    https://{ip}:9090   user {o["account"]}'] if o['panel'] else []) + [''] + [K['warn'] + x + K['reset'] for x in warnings] + ['', 'The first start from the disk takes about 2 minutes. You can remove the stick when the NAS answers. Keep it: it is also the rescue disk.']
+                w = [K['good'] + ZN['ok'] + ' Debian is on the disk.' + K['reset'], '', f"  SSH      ssh root@{ip}"] + ([f'  Shares   \\\\{ip}\\data   user {o["account"]}'] if o['samba'] else []) + ([f'  Panel    https://{ip}:9090   user {o["account"]}'] if o['panel'] else []) + [''] + [K['warn'] + x + K['reset'] for x in warnings] + ['', 'The first start from the disk takes about 2 minutes. You can remove the stick when the NAS answers. Keep it: it is also the rescue disk.'] + ([K['warn'] + 'Android is still in the other boot slot, and it overwrites Debian if it ever starts. When you are happy with Debian, run reclaim-android on the NAS.' + K['reset']] if o['disk'] == 'factory' else [])
                 if e.message('Done', w, 'Enter restart now   Esc back to the command line') is True and not DEMO: subprocess.run(['systemctl', 'reboot'])
         except QUIT: error = 'Stopped.' + (' Nothing was written to the disk.' if e.nr < len(STEPS) - 1 else '')
         finally:

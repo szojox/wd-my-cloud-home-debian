@@ -1,6 +1,13 @@
 #!/bin/sh
 # Every minute: flushes pending writes, but only if the disk is spinning anyway. Never wakes a sleeping one.
 # Also logs in RAM when the disk falls asleep and wakes up: /run/disk-sleep.log
+# The system journal is in RAM too. A copy goes to /var/log/ram-journal, one directory for each start, so that a crash leaves a trace.
 . /usr/local/lib/nas/disk.sh; find_disk || exit 0
 if hdparm -C "$D" 2>/dev/null | grep -q standby; then s=asleep; else s=spinning; sync; fi
 [ "$(cat /run/disk-state 2>/dev/null)" = $s ] || { echo "$(date '+%F %T') $s" >> /run/disk-sleep.log; echo $s > /run/disk-state; }
+# Only after somebody else has used the disk since the last copy, and every 5 minutes at most: our own writes must not keep it from spinning down
+used() { awk '{print $1 + $5}' "/sys/block/${D##*/}/stat"; }
+[ $s = spinning ] && [ -d /run/log/journal ] && [ "$(used)" != "$(cat /run/journal-copied 2>/dev/null)" ] || exit 0
+[ -z "$(find /run/journal-copied -mmin -5 2>/dev/null)" ] || exit 0
+C=/var/log/ram-journal; mkdir -p -m 750 $C; rsync -a --delete /run/log/journal/ "$C/$(cat /proc/sys/kernel/random/boot_id)/"; touch "$C/$(cat /proc/sys/kernel/random/boot_id)"
+ls -1dt $C/*/ | tail -n +6 | while read -r x; do rm -rf "$x"; done; sync; used > /run/journal-copied

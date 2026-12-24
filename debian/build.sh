@@ -36,11 +36,11 @@ if [ -d "$OUTPUT/video" ]; then install -Dm644 -t "$R/usr/lib/modules/$RELEASE/e
 /sbin/depmod -b "$R/usr" -F "$KERNEL/System.map" $RELEASE 2>/dev/null || c depmod $RELEASE
 mkdir -p "$R/boot"; cp "$KERNEL/.config" "$R/boot/config-$RELEASE"; cp "$KERNEL/System.map" "$R/boot/System.map-$RELEASE"
 install -m644 "$REPO/installer/common.sh" "$R/usr/local/lib/nas/"; install -m755 "$REPO/installer/keep-debian" "$REPO/installer/back-to-android" "$R/usr/local/bin/"; install -m644 "$REPO/installer/boot-ok.service" "$R/etc/systemd/system/"
-rm -rf "$R/root/installer"; mkdir -p "$R/root/installer"; install -m755 -t "$R/root/installer" "$REPO"/installer/{1-backup,2-prepare,3-install,install-empty,wizard,configure-system,slotb.py,gpt.py}; install -m644 -t "$R/root/installer" "$REPO/installer/common.sh" "$OUTPUT"/slot-b/*
-ln -sf /root/installer/wizard "$R/usr/local/bin/nas-install"
+rm -rf "$R/root/installer"; mkdir -p "$R/root/installer"; install -m755 -t "$R/root/installer" "$REPO"/installer/{1-backup,2-prepare,3-install,install-empty,reclaim-android,wizard,configure-system,slotb.py,gpt.py}; install -m644 -t "$R/root/installer" "$REPO/installer/common.sh" "$OUTPUT"/slot-b/*
+ln -sf /root/installer/wizard "$R/usr/local/bin/nas-install"; ln -sf /root/installer/reclaim-android "$R/usr/local/bin/reclaim-android"
 printf 'LAN="%s"\nACCOUNT="%s"\n' "$LAN" "$ACCOUNT" > "$R/etc/nas.conf"
 rm -rf "$R/root/panel"; cp -r --no-preserve=ownership "$REPO/panel" "$R/root/panel"; chmod 755 "$R"/root/panel/{install-panel,nas-panel,nas-overview}   # optional web panel, installed by hand
-c systemctl -q enable systemd-networkd systemd-resolved systemd-timesyncd nftables ssh smbd nmbd hd-idle led.service flush-writes.timer nas-disk.service boot-ok.service var-cache-samba.mount var-log-samba.mount var-lib-systemd-timesync.mount
+c systemctl -q enable systemd-networkd systemd-resolved systemd-timesyncd nftables ssh smbd nmbd hd-idle led.service flush-writes.timer nas-disk.service big-dirs.service boot-ok.service var-cache-samba.mount var-log-samba.mount var-lib-systemd-timesync.mount
 c systemctl -q disable samba-ad-dc 2>/dev/null || true; c systemctl -q mask samba-ad-dc 2>/dev/null || true
 c passwd -q -l root; rm -f "$R/usr/sbin/policy-rc.d" "$R/etc/machine-id" "$R"/etc/ssh/ssh_host_*; touch "$R/etc/machine-id"; ln -sf ../run/systemd/resolve/stub-resolv.conf "$R/etc/resolv.conf"
 mkdir -p "$R/etc/systemd/system/ssh.service.d"; printf '[Service]\nExecStartPre=\nExecStartPre=/usr/bin/ssh-keygen -A\nExecStartPre=/usr/sbin/sshd -t\n' > "$R/etc/systemd/system/ssh.service.d/host-keys.conf"

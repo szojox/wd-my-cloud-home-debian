@@ -9,7 +9,8 @@ flowchart LR
     A(["your computer<br/>usb-wizard.sh"]):::input --> B["USB stick<br/>with Debian"]:::store
     B -- "power on<br/>with Reset" --> C["Debian from the stick<br/>nothing written yet"]:::step
     C -- "nas-install" --> D(["Debian on the disk<br/>slot B"]):::out
-    D <-- "way back" --> E["Android<br/>slot A, unchanged"]:::store
+    D -- "way back: Android<br/>overwrites Debian" --> E["Android<br/>slot A, unchanged"]:::store
+    D -- "reclaim-android<br/>after a few days" --> P(["Debian for good<br/>both slots, 6.3 GB"]):::out
     classDef input fill:#dbeafe,stroke:#1d4ed8,color:#111827
     classDef store fill:#fef3c7,stroke:#b45309,color:#111827
     classDef step fill:#f3f4f6,stroke:#4b5563,color:#111827
@@ -31,6 +32,7 @@ flowchart LR
 | Raw frames from another computer into the encoder | about 29 frames per second at 1920×1080 |
 | Disk that stops when nobody uses it, LED with 16 modes | works |
 | Web panel (optional): Cockpit with cards for this NAS, files, shares | works |
+| Removing Android for good, Debian in both slots and 6.3 GB for the system | see [tests](docs/08-tests.md#removing-android) |
 | Wizards for the stick and for the installation, also on an empty disk | **emulator only**, not yet used on a real NAS |
 | HDMI-CEC, infrared, analogue inputs, fan speed, AES: for other boards with this chip | drivers load, but were tried without the parts connected |
 | HDMI and sound | no, they need a closed program, and the board has no sockets for them |
@@ -42,14 +44,15 @@ How each of these was tested: [docs/08-tests.md](docs/08-tests.md).
 
 1. [How it all works](docs/00-how-it-works.md): **the whole project in diagrams**: start-up, slots, the safety net, installation, the bus bug, video, films, the sleeping disk.
 2. [Installation with the wizards](docs/04-installation.md), or [everything by hand](docs/09-by-hand.md) with ordinary commands on Linux and WSL.
-3. [Recovery](docs/05-recovery.md): going back to Android, starting in an emergency. Read it *before* you install.
-4. [Hardware and boot](docs/01-hardware-and-boot.md): partitions, slots, boot table, memory map.
-5. [Kernel](docs/02-kernel.md): sources, configuration, the bus bug and its fix.
-6. [System](docs/03-debian.md): what is in Debian, disk spin-down, LED modes, web panel.
-7. [Video](docs/07-video.md): codecs, streaming, films, limits and pitfalls.
-8. [Trial boot](docs/06-trial-boot.md): a new kernel from memory, without writing to the disk.
-9. [Chip blocks](docs/10-chip-blocks.md): every part of the chip, what works, what does not and why.
-10. [Commands](docs/11-commands.md): all commands in one table.
+3. [Making Debian permanent](docs/12-permanent-debian.md): **do this after a few days**. Until then one power cut at the wrong moment starts Android, and Android overwrites Debian.
+4. [Recovery](docs/05-recovery.md): going back to Android, starting in an emergency. Read it *before* you install.
+5. [Hardware and boot](docs/01-hardware-and-boot.md): partitions, slots, boot table, memory map.
+6. [Kernel](docs/02-kernel.md): sources, configuration, the bus bug and its fix.
+7. [System](docs/03-debian.md): what is in Debian, disk spin-down, LED modes, web panel.
+8. [Video](docs/07-video.md): codecs, streaming, films, limits and pitfalls.
+9. [Trial boot](docs/06-trial-boot.md): a new kernel from memory, without writing to the disk.
+10. [Chip blocks](docs/10-chip-blocks.md): every part of the chip, what works, what does not and why.
+11. [Commands](docs/11-commands.md): all commands in one table.
 
 ## Quick start
 
@@ -73,7 +76,7 @@ There are no ready-made images here, because each one contains its owner's setti
 - `video/` drivers and firmware for the video hardware, `nas-stream`, films
 - `usb-stick/` start-up files for the stick and for the disk
 - `debian/` build of the Debian image and the files added to it
-- `installer/` the wizard and the scripts behind it, kernel update, way back to Android
+- `installer/` the wizard and the scripts behind it, kernel update, removing Android, way back to Android
 - `trial-boot/` start of a new kernel from memory
 - `panel/` cards for the web panel
 - `tests/` boot loader simulation, disk and video tests

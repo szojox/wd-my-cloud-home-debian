@@ -62,6 +62,19 @@ Once, two runs in a row gave an H.264 and an MPEG-4 file about 1 % larger than u
 
 **Not tested:** HDMI, sound output and the other blocks listed as missing in [chip blocks](10-chip-blocks.md). The board has no connectors for them. The drivers for CEC, infrared, analogue inputs, fan and AES are there but not loaded; the same page says what was checked in each.
 
+### Removing Android on the device
+
+The real NAS ran an older version of this repository, in which files and commands had other names. `reclaim-android` was adapted to those names, rehearsed on a copy of that NAS, and then run on it.
+
+| Test | Result |
+|---|---|
+| Step 1, slot A becomes a spare Debian | written and read back, slot B unchanged |
+| Start from slot A with the real boot loader | Debian is up in under a minute, says "spare slot A" and selects slot B again. The next start is from slot B |
+| Step 2, system moved (1.6 GB) and automatic restart | about 3 minutes, starts from the new place |
+| Step 3, growing while running | 6.2 GB, 26 % used (before: 2.0 GB, 83 %). No failed services, data partition mounted as before |
+| All video blocks together with random disk reads afterwards, 120 s | 466,006 reads and 970 codec rounds, **0 wrong**; HEVC bit-identical to ffmpeg on a PC; 71 °C |
+| `nas-film` 1920×1080 and 1080×1920, Mali patterns, JPEG both ways | every frame there, 14-20 frames per second; 0 wrong bytes; SSIM 0.995 |
+
 ## The scripts in this repository
 
 The versions here are generalised from the scripts that installed the real device.
@@ -90,6 +103,27 @@ An emulated NAS (QEMU, 1 GB of RAM, SATA disk, USB stick) with this Debian image
 | Web panel installed by the installer | installs; checked in a copy of the built system, not in a browser |
 
 **Not tested:** a real USB stick made by the wizard, formatting in Windows, and installation with these files on a real device. An empty disk has never been tried on real hardware.
+
+### Removing Android
+
+`tests/reclaim.py` builds a small disk with the factory partitions, Android in slot A and Debian in slot B, and runs `reclaim-android` on it. After every run it starts the disk the way the boot loader and the initramfs would, compares every file of the system (content, owner, rights, links, attributes) and the whole data partition.
+
+| Test | Result |
+|---|---|
+| All three steps, one after another | works, data partition byte for byte the same |
+| Power cut before each command that writes, in all three steps, and in the middle of writing each boot file | Debian starts every time, the next run of the same command finishes the job. Before step 1 is complete a second power cut in a row still leads to Android, as without the tool |
+| Three power cuts in a row afterwards | Debian every time |
+| All steps in one go from the USB stick | works |
+| Factory partition table written back by the boot loader | repaired from the stick, no file lost |
+| Start from the spare slot | goes back to slot B, at most three times in a row |
+| Running from slot A, slot B not selected, another kernel in slot B, Android partition mounted or in `/etc/fstab`, unknown partition table, packages being installed | refuses, nothing written |
+| All three steps on a copy of a real NAS: its boot partitions, its partition table and its system, with its own ARM programs | works, no file differs from the original, data partition and slot B unchanged. The third step was finished with the PC's own `resize2fs`, because the program emulation does not know that system call |
+| `big-dirs` in an isolated system: data partition missing, read-only or writable for others, interrupted copy, files written in the meantime, dangerous entries in the list | works or refuses as it should |
+| `nas-install --demo`, both choices, to the last screen | works, "For good" wants the right serial number |
+
+Run it as root on Linux, for example in WSL: `python3 tests/reclaim.py -j 4`. It needs about 4 GB in `/dev/shm` and uses only its own files there.
+
+**Not tested:** a power cut in the middle of the one write that switches the partition table (one physical sector, so the disk writes it whole or not at all), and the choice "For good" on a real device. With the present file names the tool has run only on the fake disks.
 
 ## Repeating the disk and video test
 

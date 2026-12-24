@@ -158,6 +158,13 @@ reboot                                          # without Reset
 
 `3-install` writes partitions 23, 8, 6, 4 and 1, and `bootConfig` last. It reads every image back. If it is interrupted before the last step, the NAS still starts Android, because Debian sits in the unused slot.
 
+To remove Android at once, instead of [a few days later](12-permanent-debian.md), add this before `reboot`. **There is no way back to Android afterwards:**
+
+```
+./reclaim-android                               # only checks
+./reclaim-android --yes                         # Debian in both slots, 6.3 GB for the system
+```
+
 ## 7b. Empty disk
 
 **This erases the whole disk.** It has to be at least 16 GB and use 512-byte logical sectors (4Kn disks are refused).
