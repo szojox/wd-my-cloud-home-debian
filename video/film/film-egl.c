@@ -140,6 +140,7 @@ static void find_picture(void)
 	I fb = 0, t = 0; gGetIntegerv(0x8CA6, &fb); if (fb) gFbParam(0x8CA9, 0x8CE0, 0x8CD1, &t);
 	for (int k = 0; k < nz; k++) if (live[k] == (U)t) { picture = t; return; }
 	for (int k = 0; k < nz; k++) if (live[k] == picture) return;
+	if (nz == 1) { picture = live[0]; return; }	/* the first frame changed nothing, and only one texture can hold the picture */
 	die("the texture with the finished picture was not found");
 }
 static void frame(int stop)
