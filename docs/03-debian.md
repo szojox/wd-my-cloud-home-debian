@@ -31,7 +31,7 @@ The system is on the same platters as the data, so it has to be quiet:
 
 A computer that has the share mapped as a drive looks at it from time to time. As long as the directory is in the NAS memory this does not wake the disk, so directories are kept there longer (`vfs_cache_pressure`). Opening files and folders not seen before wakes it, of course.
 
-After a crash, look at the journal of the previous start. While the disk is in use anyway, a copy is saved every few minutes; the last five starts are kept:
+After a crash, look at the journal of the previous start. A copy goes to the disk when the disk has just woken up, and then every 3 hours while it keeps spinning, never more often: each copy is disk activity too and would put off the spin-down. So the last hours before the crash can be missing. The last five starts are kept:
 
 ```
 ls -t /var/log/ram-journal; journalctl -D /var/log/ram-journal/<directory> -e

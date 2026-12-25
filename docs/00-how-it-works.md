@@ -257,7 +257,7 @@ flowchart TD
     classDef stop fill:#fee2e2,stroke:#b91c1c,color:#111827
 ```
 
-Until the last box the NAS still starts Android, because `bootConfig` points to slot A. (Android started after the first box makes its swap there again; the installation then simply starts from the beginning.) A power cut in the middle costs you nothing but time.
+Until the last box the NAS still starts Android, because `bootConfig` points to slot A. (Android started after the first box makes its swap there again; the installation then starts from the beginning. If slot B has already been written, [put the backup back](05-recovery.md#restoring-partitions-from-the-usb-stick) first.) A power cut in the middle costs you nothing but time.
 
 Every image is read back from the disk after writing. The disk cache is dropped first, so the comparison is with the platters, not with memory.
 
@@ -457,7 +457,7 @@ Debian lives on the same disk as the data. Any program that writes a log line wo
 
 ```mermaid
 flowchart TD
-    LOG(["system journal, Samba logs,<br/>time stamps"]):::input --> RAM["files in RAM<br/>never reach the disk"]:::store
+    LOG(["system journal, Samba logs,<br/>time stamps"]):::input --> RAM["files in RAM<br/>on the disk only as<br/>a rare journal copy"]:::store
     OTHER(["other small writes"]):::input --> CACHE["waiting in memory<br/>10 minutes at most"]:::store
     CACHE --> FW{"flush-writes, every minute:<br/>is the disk spinning?"}:::step
     FW -- "yes" --> DISK["written now"]:::own
