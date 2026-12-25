@@ -458,8 +458,8 @@ Debian lives on the same disk as the data. Any program that writes a log line wo
 ```mermaid
 flowchart TD
     LOG(["system journal, Samba logs,<br/>time stamps"]):::input --> RAM["files in RAM<br/>on the disk only as<br/>a rare journal copy"]:::store
-    OTHER(["other small writes"]):::input --> CACHE["waiting in memory<br/>10 minutes at most"]:::store
-    CACHE --> FW{"flush-writes, every minute:<br/>is the disk spinning?"}:::step
+    OTHER(["other small writes"]):::input --> CACHE["waiting in memory<br/>your files 10 minutes,<br/>others 6 hours at most"]:::store
+    CACHE --> FW{"flush-writes, every minute:<br/>does somebody use the disk,<br/>or is it time?"}:::step
     FW -- "yes" --> DISK["written now"]:::own
     FW -- "no" --> WAIT["keep waiting"]:::step --> CACHE
     PCS(["a computer looks at<br/>a mapped drive"]):::input --> DIR["directories kept<br/>in memory longer"]:::store
@@ -471,7 +471,7 @@ flowchart TD
     classDef out fill:#dcfce7,stroke:#15803d,color:#111827
 ```
 
-The price: a sudden power cut can lose the last changes. `/run/disk-sleep.log` shows when the disk fell asleep and woke up, and [Disk spin-down](03-debian.md#disk-spin-down) shows how to find the program that woke it.
+The price: a sudden power cut can lose the last changes, see [Programs you install](03-debian.md#programs-you-install). `flush-writes` shows when the disk fell asleep, when it woke up and which program woke it.
 
 The LED shows the state without waking the disk. In the default mode `platter` its brightness follows the platters, and a sleeping disk is never asked anything.
 

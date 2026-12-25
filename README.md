@@ -79,7 +79,7 @@ There are no ready-made images here, because each one contains its owner's setti
 - `installer/` the wizard and the scripts behind it, kernel update, removing Android, way back to Android
 - `trial-boot/` start of a new kernel from memory
 - `panel/` cards for the web panel
-- `tests/` boot loader simulation, disk and video tests
+- `tests/` boot loader simulation, disk, sleep and video tests
 - `docs/` the documentation
 
 ## Before you start

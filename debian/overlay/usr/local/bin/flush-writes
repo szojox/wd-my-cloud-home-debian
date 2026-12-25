@@ -1,13 +1,246 @@
-#!/bin/sh
-# Every minute: flushes pending writes, but only if the disk is spinning anyway. Never wakes a sleeping one.
-# Also logs in RAM when the disk falls asleep and wakes up: /run/disk-sleep.log
-# The system journal is in RAM too. A copy goes to /var/log/ram-journal, one directory for each start, so that a crash leaves a trace.
-. /usr/local/lib/nas/disk.sh; find_disk || exit 0
-if hdparm -C "$D" 2>/dev/null | grep -q standby; then s=asleep; else s=spinning; sync; fi
-W=; [ "$(cat /run/disk-state 2>/dev/null)" = $s ] || { W=1; echo "$(date '+%F %T') $s" >> /run/disk-sleep.log; echo $s > /run/disk-state; }
-# The copy is written when somebody else has just woken the disk (or the NAS has started), and then every 3 hours while it keeps spinning.
-# Not more often: each copy is disk activity too, and copies closer together than the spin-down time would keep the disk awake for ever
-[ $s = spinning ] && [ -d /run/log/journal ] || exit 0
-[ -n "$W" ] || [ -z "$(find /run/journal-copied -mmin -180 2>/dev/null)" ] || exit 0
-C=/var/log/ram-journal; mkdir -p -m 750 $C; rsync -a --delete /run/log/journal/ "$C/$(cat /proc/sys/kernel/random/boot_id)/"; touch "$C/$(cat /proc/sys/kernel/random/boot_id)"
-ls -1dt $C/*/ | tail -n +6 | while read -r x; do rm -rf "$x"; done; sync; touch /run/journal-copied
+#!/usr/bin/python3
+"""Lets the disk sleep whatever is installed: decides when waiting writes go to the disk. Runs as flush-writes.service.
+
+flush-writes            shows the state of the disk, what woke it, and which programs force their writes to it
+flush-writes --run      the service
+
+Small writes of programs (logs, state files) wait in RAM. They go to the disk
+  - while somebody uses the disk anyway, and once more 2 minutes after that, before it stops
+  - when files from a share (IMPORTANT) or from a login wait: at once if the disk spins, after 10 minutes at most if it sleeps
+  - when more than 4 MB wait, or after WAIT_HOURS
+Files of the system that a program had to read from the sleeping disk stay in RAM from then on (KEEP_MB), so a job that runs every hour wakes it once.
+Only a program that forces its writes (fsync, O_SYNC), or reads something new, still wakes the disk. /run/disk-sleep.log says which one.
+While the service does not run, the kernel writes everything after 10 to 20 minutes, as set in /etc/sysctl.d.
+Settings: /etc/default/flush-writes
+"""
+import collections, ctypes, glob, json, os, re, signal, stat, struct, subprocess, sys, time
+LOG, STATE, JOURNAL = '/run/disk-sleep.log', '/run/flush-writes.json', '/var/log/ram-journal'
+T = '/sys/kernel/tracing'; BIG = 4 << 20; SOON = 600; LAST = 120; OWN = 90; TICK = 60; VM = '/etc/sysctl.d/80-nas.conf'
+
+class Policy:
+    """When to write. Knows nothing about the system, see tests/quiet_disk.py"""
+    def __init__(s, now, wait): s.io = s.synced = now; s.wait = wait; s.last = False; s.pending = now     # whatever waited before the start may be important
+    def tick(s, now, asleep, reads, writes, important, dirty):
+        """reads, writes: has there been any since the last look; our own do not count. -> the reason to write now, or None"""
+        used = reads or (writes and now - s.synced > OWN)      # the tail of our own writing must not look like somebody else's: it would go on for ever
+        if used: s.io = now; s.last = False
+        if important and s.pending is None: s.pending = now
+        if not asleep and used: return 'the disk is in use'
+        if s.pending is not None and (not asleep or now - s.pending >= SOON): return 'files from a share or a login'
+        if not asleep and not s.last and now - s.io >= LAST: s.last = True; return 'the last time before the disk stops'
+        if dirty >= BIG: return 'more than 4 MB waiting'
+        if dirty and now - s.synced >= s.wait: return 'waiting for %d hours' % (s.wait // 3600)
+    def done(s, now): s.synced = now; s.pending = None
+
+def rd(p, default=''):
+    try:
+        with open(p, errors='replace') as f: return f.read()
+    except OSError: return default
+def wr(p, x, clear=os.O_TRUNC):
+    try:
+        f = os.open(p, os.O_WRONLY | os.O_CREAT | clear, 0o644)
+        try: os.write(f, str(x).encode())
+        finally: os.close(f)
+        return True
+    except OSError: return False
+def number(c, k, default):
+    m = re.match(r"\s*'?(\d+)", c[k])
+    if not m: print(f'{k} in /etc/default/flush-writes is not a number, {default} is used', flush=True)
+    return int(m[1]) if m else default
+def settings():
+    c = {'WAIT_HOURS': '6', 'KEEP_MB': '64', 'IMPORTANT': 'smbd* nfsd* sftp-server* scp* rsync* cockpit-bridge*'}
+    c.update(re.findall(r'^([A-Z_]+)="?([^"\n]*)"?\s*$', rd('/etc/default/flush-writes'), re.M)); return c
+def find_disk():     # the one on SATA, see disk.sh
+    return next((os.path.basename(d) for d in sorted(glob.glob('/sys/block/sd*')) if re.search(r'/ata\d', os.path.realpath(d))), None)
+
+class Trace:
+    """Kernel events in a small buffer of their own. The oldest are kept: the first one is the one that matters"""
+    def __init__(s, name, events):
+        s.d = f'{T}/instances/{name}'; s.events = {}; s.ok = os.path.isdir(s.d) or not subprocess.run(['mkdir', s.d], capture_output=True).returncode
+        if s.ok:
+            for e in events: wr(f'{s.d}/events/{e}/enable', 0)
+            wr(s.d + '/options/overwrite', 0); wr(s.d + '/buffer_size_kb', 128); s.clear()
+            for e, f in events.items():     # without its filter an event would report every program
+                if f and wr(f'{s.d}/events/{e}/filter', f): s.events[e] = f
+                else: print(f'{name}: {e} is not used, the kernel does not accept: {f or "an empty list"}', flush=True)
+    def enable(s, x):
+        for e in s.events: wr(f'{s.d}/events/{e}/enable', x)
+    def clear(s): wr(s.d + '/trace', '')
+    def read(s):     # -> program, process, event, the rest
+        r = []
+        for l in rd(s.d + '/trace').splitlines():
+            m = re.match(r'\s*(.+)-(\d+)\s+\[\d+\].*?\s([\d.]+): (\w+): (.*)', l)
+            if m: r.append((float(m[3]), m[1].strip(), int(m[2]), m[4], m[5]))
+        return [x[1:] for x in sorted(r)]
+    def close(s):
+        if s.ok: s.enable(0); subprocess.run(['rmdir', s.d], capture_output=True)
+
+def by_number(where, ino):     # opens a file of a file system by its number, as an NFS server does it; 0 is "any generation"
+    libc = ctypes.CDLL(None, use_errno=True); m = os.open(where, os.O_RDONLY)
+    try: f = libc.open_by_handle_at(m, struct.pack('IiII', 8, 1, ino, 0), os.O_RDONLY | os.O_NONBLOCK | os.O_CLOEXEC)
+    finally: os.close(m)
+    if f < 0: raise OSError(ctypes.get_errno(), 'open_by_handle_at')
+    return f
+def file_of(pid, text):     # the event has only the number of the file
+    m = re.search(r'dev (\d+)[:,](\d+) ino ([0-9a-f]+)', text)
+    if not m: return ''
+    ino = int(m[3], 16 if 'pfn' in text else 10); dev = os.makedev(int(m[1]), int(m[2]))
+    for f in glob.glob(f'/proc/{pid}/fd/*'):
+        try:
+            if (os.stat(f).st_ino, os.stat(f).st_dev) == (ino, dev): return os.readlink(f)
+        except OSError: pass
+    for p in ('/', '/srv/data'):
+        if not os.path.ismount(p) or os.stat(p).st_dev != dev: continue
+        try:
+            f = by_number(p, ino); name = os.readlink(f'/proc/self/fd/{f}'); os.close(f)
+            if os.path.isfile(name): return name
+        except OSError: pass
+        return f'file number {ino} (find {p} -xdev -inum {ino})'
+    return ''
+def culprit(events):
+    """The first request to the sleeping disk and what led to it"""
+    before = {}
+    for prog, pid, e, x in events:
+        if e != 'block_rq_issue': before[e, pid] = before[e] = (prog, pid, x); continue
+        if 'R' in x.split()[1]: a = before.get(('mm_filemap_add_to_page_cache', pid)); what = 'read' if a else 'read a directory'; b = a or (prog, pid, '')
+        else: b = before.get(('ext4_sync_file_enter', pid)) or before.get('ext4_sync_file_enter') or (prog, pid, ''); what = 'forced a write of' if b[2] else 'wrote'
+        return ' '.join(f'{b[0]} (process {b[1]}) {what} {file_of(b[1], b[2])}'.split())
+    return 'unknown'
+
+class Keep:
+    """Holds the parts of system files in RAM that a program had to read from the sleeping disk, and directories, which are blocks of the
+    partition itself (number 0 in s.files). The oldest go when there are too many"""
+    def __init__(s, limit):
+        s.limit = limit; s.files = {}; s.size = 0; s.dev = os.stat('/').st_dev; s.sys = os.path.realpath(f'/sys/dev/block/{os.major(s.dev)}:{os.minor(s.dev)}')
+        s.start, s.blocks = int(rd(s.sys + '/start', '0')) >> 3, int(rd(s.sys + '/size', '0')) >> 3
+    def learn(s, events):
+        readers = {pid for _, pid, e, x in events if e == 'block_rq_issue' and 'R' in x.split()[1]}; parts = collections.defaultdict(set)
+        for _, pid, e, x in events:
+            m = re.search(r'dev (\d+):(\d+) ino ([0-9a-f]+) .*ofs=(\d+)(?: order=(\d+))?', x) if e == 'mm_filemap_add_to_page_cache' and pid in readers else None
+            if m and os.makedev(int(m[1]), int(m[2])) == s.dev: parts[int(m[3], 16)].update(range(int(m[4]) >> 12, (int(m[4]) >> 12) + (1 << int(m[5] or 0))))
+        for _, pid, e, x in events:     # "RM": reads of directories, inodes and the like. In sectors from the start of the disk
+            m = re.search(r' R\w*M\w* .*\) (\d+) \+ (\d+)', x) if e == 'block_rq_issue' else None
+            if m: parts[0].update(b for b in range((int(m[1]) >> 3) - s.start, (int(m[1]) + int(m[2]) + 7 >> 3) - s.start) if 0 <= b < s.blocks)
+        if sum(map(len, parts.values())) << 12 > s.limit or len(parts) > 800: parts.clear()     # a backup or a check of everything: cannot be kept, and must not push out what is
+        for ino, pages in parts.items():
+            try: s.add(ino, pages)
+            except OSError: pass     # deleted meanwhile
+        for ino, (f, *_) in list(s.files.items()):     # deleted or replaced files are of no use, and too many are too many
+            if not os.fstat(f).st_nlink or s.size > s.limit or len(s.files) > 800: s.drop(ino)
+    def add(s, ino, pages):
+        old = s.files.get(ino); f = by_number('/', ino) if ino else os.open('/dev/' + os.path.basename(s.sys), os.O_RDONLY | os.O_CLOEXEC); st = os.fstat(f); n = (st.st_size + 4095) >> 12 if ino else s.blocks
+        if ino and not stat.S_ISREG(st.st_mode) or not n or not s.limit: os.close(f); return
+        pages = {p for p in pages if p < n} | (old[3] if old else set())
+        if n <= 64: pages = set(range(n))     # small files whole
+        if old: s.drop(ino)
+        libc = ctypes.CDLL(None, use_errno=True); libc.mmap.restype = ctypes.c_void_p; libc.mmap.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_long]; libc.mlock.argtypes = [ctypes.c_void_p, ctypes.c_size_t]
+        a = libc.mmap(None, n << 12, 1, 1, f, 0)     # PROT_READ, MAP_SHARED
+        if a in (None, ctypes.c_void_p(-1).value): os.close(f); return
+        for p in pages: libc.mlock(a + (p << 12), 4096)
+        s.files[ino] = f, a, n << 12, pages; s.size += len(pages) << 12     # the open file keeps its name and directory in RAM too
+    def drop(s, ino):
+        f, a, n, pages = s.files.pop(ino); libc = ctypes.CDLL(None); libc.munmap.argtypes = [ctypes.c_void_p, ctypes.c_size_t]; libc.munmap(a, n); os.close(f); s.size -= len(pages) << 12
+
+def remount(where, o):     # with the options it has now. Those in fstab could make a partition read-only again
+    subprocess.run(['mount', '--options-source', 'mtab', '-o', 'remount,' + o, where], capture_output=True)
+class Service:
+    def __init__(s):
+        s.disk = find_disk() or sys.exit('no SATA disk'); s.D = '/dev/' + s.disk; c = settings(); s.wait = max(1, number(c, 'WAIT_HOURS', 6)) * 3600; s.keep = Keep(number(c, 'KEEP_MB', 64) << 20)
+        s.policy = Policy(time.monotonic(), s.wait); s.forced = collections.Counter(); s.asleep = None; s.copied = 0; s.stat = s.stats()
+        s.background = rd('/proc/sys/vm/dirty_background_bytes').strip(); s.others = time.monotonic()
+        dev = os.stat(s.D).st_rdev; dev = os.major(dev) << 20 | os.minor(dev); parts = [a << 20 | b for a, b in (map(int, rd(p).split(':')) for p in glob.glob(f'/sys/block/{s.disk}/{s.disk}*/dev'))]
+        if not os.path.isdir(T + '/events'): subprocess.run(['mount', '-t', 'tracefs', 'tracefs', T])
+        names = ' || '.join(f'comm ~ "{x}"' for x in c['IMPORTANT'].split()); here = ' || '.join(f'dev == {p}' for p in parts)
+        s.important = Trace('flush-important', {'ext4/ext4_mark_inode_dirty': names and f'({names}) && ({here})'}); s.important.enable(1)
+        s.logins = Trace('flush-logins', {'ext4/ext4_mark_inode_dirty': f'!(comm ~ "sshd*") && ({here})'}); s.followed = set()     # sshd itself writes the list of logins
+        # only for the processes in this list: this number does not exist, an empty list would mean all of them
+        if wr(s.logins.d + '/options/event-fork', 1) and wr(s.logins.d + '/set_event_pid', (1 << 30) - 1): s.login(); s.logins.enable(1)
+        else: s.logins.events = {}
+        s.fsync = Trace('flush-fsync', {'ext4/ext4_sync_file_enter': f'common_pid != {os.getpid()}'}); s.fsync.enable(1)
+        s.wake = Trace('flush-wake', {'block/block_rq_issue': f'dev == {dev} && rwbs != "N"', 'ext4/ext4_sync_file_enter': f'common_pid != {os.getpid()}', 'filemap/mm_filemap_add_to_page_cache': ' || '.join(f's_dev == {p}' for p in parts)})
+        if not s.logins.events or names and not s.important.events: print('no kernel events: everything is written after 10 minutes', flush=True); s.wait = s.policy.wait = 600
+    def stats(s): f = rd(f'/sys/block/{s.disk}/stat').split(); return int(f[0]), int(f[4])
+    def mounts(s):     # -> writable file systems on disks: device, one place where it is mounted, type, options
+        seen = {}
+        for l in rd('/proc/self/mounts').splitlines():
+            d, where, kind, o = l.split()[:4]
+            if d.startswith('/dev/') and 'rw' in o.split(','): seen.setdefault(d, (d, re.sub(r'\\(\d{3})', lambda m: chr(int(m[1], 8)), where), kind, o.split(',')))
+        return seen.values()
+    def sync(s, ours=True):     # not os.sync(): writing to a USB disk must not wake this one
+        libc = ctypes.CDLL(None, use_errno=True)
+        for d, where, *_ in s.mounts():
+            if d.startswith(s.D) != ours: continue
+            try: f = os.open(where, os.O_RDONLY)
+            except OSError: continue
+            try: libc.syncfs(f) and print(f'{where}: {os.strerror(ctypes.get_errno())}', flush=True)
+            finally: os.close(f)
+    def dirty(s):     # bytes that wait for this disk
+        m = re.search(r'BdiReclaimable: +(\d+)', rd('/sys/kernel/debug/bdi/' + rd(f'/sys/block/{s.disk}/dev').strip() + '/stats')) or re.search(r'^Dirty: +(\d+)', rd('/proc/meminfo'), re.M); return int(m[1]) * 1024 if m else 0
+    def long_wait(s):     # also for a partition that was mounted or made writable later. fstab and sysctl.d stay as they are, for the time without this service
+        wr('/proc/sys/vm/dirty_expire_centisecs', s.wait * 100)
+        # the kernel starts to write by itself at a part of this limit, for a quiet disk about a ninth: that has to be above BIG
+        wr('/proc/sys/vm/dirty_background_bytes', 48 << 20 if s.asleep or s.policy.last else s.background)
+        for d, where, kind, o in s.mounts():     # noauto_da_alloc: otherwise ext4 writes at once each file that a program replaces by a new version
+            if kind != 'ext4' or not d.startswith(s.D): continue
+            if f'commit={s.wait}' not in o: remount(where, f'commit={s.wait},noauto_da_alloc')
+    def login(s):     # has a program that somebody started on a terminal or over SSH changed a file on this disk? The kernel follows their children by itself
+        pids = {x for f in glob.glob('/sys/fs/cgroup/**/cgroup.procs', recursive=True) if re.search(r'/(ssh\.service|session-[^/]*\.scope|[^/]*getty[^/]*\.service|[^/]*cockpit[^/]*)/cgroup\.procs$', f) for x in rd(f).split()}
+        s.followed = {x for x in pids if x in s.followed or wr(s.logins.d + '/set_event_pid', x, 0)}; return bool(s.logins.read())
+    def say(s, x):
+        with open(LOG, 'a', errors='replace') as f: f.write(time.strftime('%F %T ') + x + '\n')
+    def copy_journal(s):     # so that a crash leaves a trace; the last five starts are kept
+        s.copied = time.monotonic()
+        if not os.path.isdir('/run/log/journal'): return
+        d = f'{JOURNAL}/{rd("/proc/sys/kernel/random/boot_id").strip()}'; subprocess.run(['mkdir', '-p', '-m', '750', JOURNAL], capture_output=True)
+        subprocess.run(['rsync', '-a', '--delete', '/run/log/journal/', d + '/'], capture_output=True); subprocess.run(['touch', d], capture_output=True)
+        for x in sorted(glob.glob(JOURNAL + '/*/'), key=os.path.getmtime)[:-5]: subprocess.run(['rm', '-rf', x])
+    def tick(s):
+        now = time.monotonic(); asleep = 'standby' in subprocess.run(['hdparm', '-C', s.D], capture_output=True, text=True).stdout; st = s.stats()
+        woke = s.asleep and not asleep
+        if asleep != s.asleep:
+            e = s.wake.read() if woke else []
+            s.say('asleep' if asleep else 'awake' + (': ' + (s.why or culprit(e)) if woke else ''))
+            s.wake.enable(int(asleep)); s.wake.clear(); s.asleep = asleep
+            if woke: s.keep.learn(e)     # it also lets go of deleted files, which changes the disk: not while it sleeps
+        elif asleep and not any(x[2] == 'block_rq_issue' for x in s.wake.read()): s.wake.clear()     # so that there is room for what matters
+        s.why = None
+        for prog, pid, e, x in s.fsync.read(): s.forced[f'{prog}  {file_of(pid, x)}'] += 1
+        if len(s.forced) > 1000: s.forced = collections.Counter(dict(s.forced.most_common(200)))
+        s.fsync.clear(); s.long_wait()
+        important = bool(s.important.read()) | s.login()
+        why = s.policy.tick(now, asleep, st[0] != s.stat[0], st[1] != s.stat[1], important, s.dirty()); s.stat = st
+        if why:
+            if not asleep and (not s.copied or woke or now - s.copied > 3 * 3600): s.copy_journal()      # not more often: a copy is disk activity too
+            if asleep: s.why = 'written by flush-writes: ' + why
+            s.important.clear(); s.logins.clear(); s.sync(); s.policy.done(time.monotonic()); s.stat = s.stats()
+        if now - s.others > SOON: s.sync(False); s.others = now
+        wr(STATE, json.dumps({'asleep': asleep, 'last': why, 'forced': s.forced.most_common(20), 'kept': [len(s.keep.files), s.keep.size >> 10]}))
+    def run(s):
+        s.why = None; signal.signal(signal.SIGTERM, lambda *a: sys.exit(0))
+        try:
+            while True:
+                s.tick()
+                for _ in range(TICK // 5):     # a quiet disk that is suddenly used: write the rest at once, so that a power cut finds files and their directory in step
+                    time.sleep(5)
+                    if (s.asleep or s.policy.last) and s.stats() != s.stat: break
+        finally:     # the limits: see restore()
+            for t in (s.important, s.logins, s.fsync, s.wake): t.close()
+
+def restore():     # after the service has ended, in whatever way (ExecStopPost)
+    subprocess.run(['rm', '-f', STATE])
+    subprocess.run(['sysctl', '-q', '-p', VM]); s = Service.__new__(Service); s.D = '/dev/' + (find_disk() or sys.exit())
+    for d, where, kind, o in s.mounts():
+        if kind == 'ext4' and d.startswith(s.D): remount(where, 'commit=600,auto_da_alloc')
+    os.sync()
+def show():
+    try: j = json.loads(rd(STATE))
+    except ValueError: sys.exit('flush-writes.service does not run' if os.geteuid() == 0 else 'run this as root')
+    print('The disk ' + ('sleeps' if j['asleep'] else 'spins')); l = rd(LOG).splitlines(); print(*l[-15:], sep='\n')
+    print(f'\nKept in RAM, because reading them woke the disk: {j["kept"][0]} files, {j["kept"][1]} KB')
+    if j['forced']: print('\nPrograms that force their writes to the disk, and how often since the start:'); print(*(f'{n:6} {x}' for x, n in j['forced']), sep='\n')
+
+if __name__ == '__main__':
+    if sys.argv[1:] == ['--run']: Service().run()
+    elif sys.argv[1:] == ['--restore']: restore()
+    elif sys.argv[1:]: sys.exit(__doc__)
+    else: show()

@@ -24,29 +24,40 @@ The server's SSH keys and `machine-id` are created at the first start, so they a
 The system is on the same platters as the data, so it has to be quiet:
 
 - `hd-idle` stops the disk after 20 idle minutes,
-- the system journal is in RAM, `noatime` is on, writes are collected for up to 10 minutes,
-- every minute `flush-writes` flushes pending writes, but only if the disk is spinning anyway,
+- the system journal is in RAM and `noatime` is on,
+- `flush-writes` decides when waiting writes go to the disk, see below,
 - `smartd` does not wake a sleeping disk,
-- small files that are written all the time are in RAM: Samba's logs and list of computers, the time synchronisation stamp and, when you install Tailscale, its log.
+- files that Samba changes all the time (logs, list of computers), the time synchronisation stamp and, when you install Tailscale, its log are in RAM.
 
 A computer that has the share mapped as a drive looks at it from time to time. As long as the directory is in the NAS memory this does not wake the disk, so directories are kept there longer (`vfs_cache_pressure`). Opening files and folders not seen before wakes it, of course.
 
-After a crash, look at the journal of the previous start. A copy goes to the disk when the disk has just woken up, and then every 3 hours while it keeps spinning, never more often: each copy is disk activity too and would put off the spin-down. So the last hours before the crash can be missing. The last five starts are kept:
+### Programs you install
+
+Most programs write a little all the time: logs, statistics, state files. `flush-writes` lets these writes wait in RAM, whatever the program is, so that they neither keep the disk spinning nor wake it:
+
+| What is waiting | When it goes to the disk |
+|---|---|
+| anything | while somebody uses the disk anyway, and once more 2 minutes after that |
+| files saved through Samba, NFS, SFTP, the web panel or a terminal | after about 10 minutes, also when the disk sleeps |
+| small writes of other programs | when the disk is used the next time, at 4 MB, or after 6 hours at most |
+
+Reading is the other half. A small file or a directory that a job needs once an hour is the first thing the kernel throws out of RAM when it needs space, and then that job wakes the disk every hour. So when reading files or directories of the system has woken the disk, `flush-writes` keeps what was read in RAM from then on: the same job wakes the disk once after a start of the NAS, not every time. This takes 64 MB at most (`KEEP_MB`); the oldest go first. These files are locked in RAM, they never go to swap.
+
+Two things still wake the disk: a program that forces its writes (`fsync`, as databases do), and one that reads something new or something on the data partition. `flush-writes` shows which one it was:
+
+```
+flush-writes             # state, when the disk slept, who woke it, what is kept in RAM, which programs force their writes
+```
+
+Such a program needs a setting of its own: a directory in RAM for files that may be lost at a restart (see `tailscaled.service.d/ram.conf` or `var-log-samba.mount` in `debian/overlay/etc/systemd/system` as examples), a longer interval, or no log. Start programs that run all the time as a service, not from a terminal, because writes from a terminal count as yours.
+
+**The price: after a sudden power cut the small writes of programs since the last use of the disk can be missing, up to 6 hours of them, and a file that a program was just replacing can be empty.** Your own files are about 10 minutes behind at most. `poweroff` and `reboot` lose nothing. The time, the list of programs that write your files and the space for kept files are in `/etc/default/flush-writes`; with `systemctl disable --now flush-writes` everything is written after 10 to 20 minutes, and the disk sleeps less.
+
+After a crash, look at the journal of the previous start. A copy goes to the disk when somebody has just woken it, and then every 3 hours while it keeps spinning, never more often: each copy is disk activity too and would put off the spin-down. So the last hours before the crash can be missing. The last five starts are kept:
 
 ```
 ls -t /var/log/ram-journal; journalctl -D /var/log/ram-journal/<directory> -e
 ```
-
-If the disk still wakes up, `/run/disk-sleep.log` shows when. To see who does it:
-
-```
-cd /sys/kernel/tracing; echo 1 > events/block/block_rq_issue/enable; echo 1 > events/ext4/ext4_mark_inode_dirty/enable
-hdparm -y /dev/sda; sleep 1200; cat trace            # process name in the first column; "ino" is the file number
-find / -xdev -inum <number>                          # which file it is
-echo 0 > events/enable
-```
-
-The side effect: a sudden power cut can lose the latest changes, usually from the last minute. Shut down with `poweroff`.
 
 ## LED
 

@@ -1,0 +1,7 @@
+# See: flush-writes --help. After a change: systemctl restart flush-writes
+# How long small writes of programs may wait in RAM while the disk sleeps. After a power cut that much of them can be missing.
+WAIT_HOURS=6
+# Programs that write your files. These wait 10 minutes at most, also while the disk sleeps. Names as in "ps -e", 15 characters at most, * at the end is allowed.
+IMPORTANT="smbd* nfsd* sftp-server* scp* rsync* cockpit-bridge*"
+# Files of the system that a program had to read from the sleeping disk are kept in RAM from then on, so that it does not wake the disk for them again. At most so many MB, 0 = off.
+KEEP_MB=64

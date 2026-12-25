@@ -1,6 +1,10 @@
 [Unit]
-Description=Flush pending writes if the disk is spinning
+Description=Pending disk writes: when the disk is in use anyway
+After=local-fs.target nas-disk.service srv-data.mount
 [Service]
-Type=oneshot
-ExecStart=/usr/local/bin/flush-writes
-LogLevelMax=notice
+ExecStart=/usr/local/bin/flush-writes --run
+ExecStopPost=/usr/local/bin/flush-writes --restore
+Restart=always
+RestartSec=30
+[Install]
+WantedBy=multi-user.target

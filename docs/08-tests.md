@@ -75,6 +75,24 @@ The real NAS ran an older version of this repository, in which files and command
 | All video blocks together with random disk reads afterwards, 120 s | 466,006 reads and 970 codec rounds, **0 wrong**; HEVC bit-identical to ffmpeg on a PC; 71 °C |
 | `nas-film` 1920×1080 and 1080×1920, Mali patterns, JPEG both ways | every frame there, 14-20 frames per second; 0 wrong bytes; SSIM 0.995 |
 
+### Disk sleep with a noisy program
+
+A test program replaced one file, truncated and rewrote another and appended to a third, every 3 to 5 seconds and without `fsync`. In the emulator a stand-in for `hdparm` pretended that the disk was asleep.
+
+| Test | Result |
+|---|---|
+| `tests/quiet_disk.py`: whole days with different programs, spin-down after 5 to 60 minutes | at most 4 starts a day for a program that only writes, asleep 80 to 98 % of the day; its writes wait 6 hours at most, files from the share 11 minutes at most |
+| Emulator, noisy program, disk "asleep", 100 s | 0 requests to the disk |
+| Emulator: a program reads a file that is not in RAM, another one forces a write | both named in the log, with the right file |
+| Emulator: logins that only look, `cp`, `mv` and `mkdir` from a login, a service that appends to a file made by a login | only `cp`, `mv` and `mkdir` count as yours |
+| Emulator: a job that looks through a directory, reads a configuration file and runs three programs; files, directories and inodes thrown out of RAM before each run | 23 reads the first time, then 1, 0 and 0; 2 MB kept in RAM |
+| Emulator: service killed and stopped | the limits from `/etc/sysctl.d` and `commit=600` are back |
+| On the device, noisy program, spin-down after 10 minutes, a PC with a mapped drive connected | asleep by itself, 0 requests to the disk until somebody logged in, in two recordings of 9 and 21 minutes |
+| On the device: file written by a process named like Samba while the disk slept | on the disk after 9 minutes, when an hourly job woke it |
+| On the device: a directory thrown out of RAM and then searched while the disk slept, three times | wakes the disk the first time, 0 requests the second and third time |
+
+**Not tested:** a whole day on the device with other people's programs installed.
+
 ## The scripts in this repository
 
 The versions here are generalised from the scripts that installed the real device.
