@@ -7,5 +7,5 @@ systemctl daemon-reload; D=$(for s in smbd nmbd; do systemctl -q is-active $s &&
 if mountpoint -q /srv/data; then umount /srv/data || echo "something uses /srv/data: the change waits for a restart"; fi
 mountpoint -q /srv/data || mount /srv/data || echo "the data partition was not mounted"
 [ -z "$D" ] || systemctl start $D
-systemctl restart big-dirs || true     # large directories move there now
+systemctl restart big-dirs || true     # large directories move there now, those in use at the next start
 findmnt /srv/data

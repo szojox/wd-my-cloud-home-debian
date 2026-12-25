@@ -153,7 +153,7 @@ def detect():
     if DEMO: return dict(D='/dev/sda', serial='WD-SAMPLE1234', model='Sample disk', gb=2000, state=os.environ.get('DEMO_DISK', 'factory'), found='sda1 1007K\nsda24 1.8T ext4', backup=False, fw='/dev/sda19')
     r = sh('''. ./common.sh; [ "$(findmnt -no SOURCE /)" = /dev/loop0 ] || die "Debian does not run from the USB stick. Start the NAS from the stick first"
 find_disk empty; echo "D=$D"; echo "serial=$(lsblk -dno SERIAL $D | tr -d ' ')"; echo "model=$(lsblk -dno MODEL $D | xargs)"; echo "gb=$(($(blockdev --getsz $D)/1953125))"
-if [ "$(dd if=$D bs=512 skip=34 count=1 status=none | head -c 8 | tr -d '\\0')" = VERONA__ ]; then if [ -b ${D}24 ] && no_android; then echo state=ours; else echo state=factory; fi; elif [ -n "$(lsblk -nro FSTYPE,PARTTYPE $D | tr -d ' \\n')" ]; then echo state=in_use; else echo state=empty; fi
+if [ -b ${D}24 ] && no_android 2>/dev/null; then echo state=ours; elif [ "$(dd if=$D bs=512 skip=34 count=1 status=none | head -c 8 | tr -d '\\0')" = VERONA__ ]; then echo state=factory; elif [ -n "$(lsblk -nro FSTYPE,PARTTYPE $D | tr -d ' \\n')" ]; then echo state=in_use; else echo state=empty; fi
 [ ! -f /media/usb-stick/nas-backup/SHA256SUMS ] || echo backup=1; for f in /usr/lib/firmware /media/usb-stick/firmware; do { [ -f $f/ve1.bin ] && [ -f $f/ve2.bin ]; } || { [ -f $f/v4l-coda980-rtd1295.bin ] && [ -f $f/wave410-rtd1295.bin ]; } && echo "fw=$f"; done; true''')
     if r.returncode: sys.exit((r.stderr.strip() or r.stdout) + '\n\nIs the disk connected? Its SATA and power plugs must sit firmly. A 4Kn or damaged disk may not show up either.')
     d = dict(x.split('=', 1) for x in r.stdout.splitlines() if '=' in x); d['gb'] = int(d['gb']); d['backup'] = 'backup' in d

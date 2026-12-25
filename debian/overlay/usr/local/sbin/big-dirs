@@ -4,27 +4,33 @@
 #   big-dirs back      moves everything back to the system partition
 #   big-dirs           shows what is where
 # Debian must start without the data partition: only directories that it can do without are allowed. Without the data partition
-# they are simply empty, and what is written to them in the meantime is added on the next start.
+# they are simply empty, and what is written to them in the meantime is added on the next start. Of two files with the same name the newer
+# one is used; an older one from /home, /opt or /srv is kept next to it, in <directory>.from-system-<date>.
 set -euo pipefail; P=/srv/data/system/debian; BIG_DIRS="/var/cache/apt /var/lib/apt/lists /usr/lib/chromium /opt /home"; [ ! -f /etc/default/big-dirs ] || . /etc/default/big-dirs
-allowed() { case "$1" in *..*|*//*|*/) return 1;; /home|/opt|/opt/*|/var/cache/?*|/var/lib/apt/lists|/var/lib/docker|/var/lib/containers|/usr/lib/chromium|/usr/lib/node_modules|/usr/share/doc|/root/.cache|/root/.npm|/srv/?*) case "$1" in /srv/data*|/var/cache/samba*) return 1;; esac;; *) return 1;; esac; }
+allowed() { case "$1" in *..*|*//*|*/) return 1;; /home|/opt|/opt/*|/var/cache/?*|/var/lib/apt/lists|/usr/lib/chromium|/usr/lib/node_modules|/usr/share/doc|/root/.cache|/root/.npm|/srv/?*) case "$1" in /srv/data*|/var/cache/samba*) return 1;; esac;; *) return 1;; esac; }
 owned() { [ "$(stat -c %u "$1")" = 0 ] && [ -z "$(find "$1" -maxdepth 0 -perm /022)" ]; }       # whoever can write to the share must not be able to swap programs that root runs
 empty() { find "$1" -mindepth 1 -maxdepth 1 -exec rm -rf {} +; }
 start() {
+  [ "$(findmnt -no SOURCE /)" != /dev/loop0 ] || { echo "Debian runs from the USB stick, nothing moved"; return 0; }       # the disk must stay free for the installer
   mountpoint -q /srv/data && [ -w /srv/data ] || { echo "the data partition is not mounted or is read-only: the directories stay on the system partition"; return 0; }
   mkdir -p $P; owned /srv/data/system && owned $P && [ "$(readlink -f $P)" = $P ] || { echo "$P must belong to root and be writable only for root, nothing moved"; return 1; }
   for d in $BIG_DIRS; do
     allowed "$d" || { echo "$d: not allowed, Debian could need it to start"; continue; }; [ -d "$d" ] && [ ! -L "$d" ] && ! mountpoint -q "$d" || continue
     if [ ! -d "$P$d" ]; then
+      [ -z "$(lsof -t +D "$d" 2>/dev/null)" ] || { echo "$d: in use, moved at the next start"; continue; }      # programs would go on writing to the deleted files
       n=$(du -sm "$d" | cut -f1); [ "$(df -m --output=avail /srv/data | tail -1)" -gt $((n+500)) ] || { echo "$d: not enough space on the data partition"; continue; }
       rm -rf "$P$d.new"; mkdir -p "$P$d.new"; rsync -aHAX "$d/" "$P$d.new/"; sync -f "$P"; mv "$P$d.new" "$P$d"
-    else rsync -aHAXu "$d/" "$P$d/"; fi                       # written while the data partition was missing
+    else rsync -aHAXu "$d/" "$P$d/"                           # written while the data partition was missing
+      case "$d" in /home|/opt*|/srv/*) if rsync -aHAXn --out-format=%n "$d/" "$P$d/" | grep -qv '/$'; then
+        K="$P$d.from-system-$(date +%F-%H%M%S)"; mkdir -p "$K"; rsync -aHAXm --compare-dest="$P$d/" "$d/" "$K/"; sync -f "$P"; echo "$d: older files kept in $K"; fi;; esac; fi
     [ -z "$(rsync -aHAXun --out-format=%n "$d/" "$P$d/" | grep -v '/$' || true)" ] || { echo "$d: the copy differs, left where it was"; continue; }
     mount --bind "$P$d" "$d"; owned "$d" || { umount "$d"; echo "$d: the copy does not belong to root, not used"; continue; }
     M=$(mktemp -d); mount --bind / "$M"; empty "$M$d"; umount "$M"; rmdir "$M"; echo "$d: on the data partition"        # frees the space under the mount
   done; }
 back() { # the place is checked first
+  mountpoint -q /srv/data && [ -w /srv/data ] || { echo "STOP: the data partition is not mounted or is read-only"; exit 1; }
   n=0; for d in $BIG_DIRS; do ! mountpoint -q "$d" || n=$((n+$(du -sm "$d" | cut -f1))); done; [ "$(df -m --output=avail / | tail -1)" -gt $((n+200)) ] || { echo "STOP: $n MB would not fit on the system partition"; exit 1; }
-  for d in $BIG_DIRS; do mountpoint -q "$d" || continue; umount "$d"; rsync -aHAX "$P$d/" "$d/"; rm -rf "${P:?}$d"; echo "$d: back on the system partition"; done
+  for d in $BIG_DIRS; do mountpoint -q "$d" || continue; umount "$d"; rsync -aHAX "$P$d/" "$d/"; sync -f "$d"; rm -rf "${P:?}$d"; echo "$d: back on the system partition"; done
   systemctl disable big-dirs.service; }
 [ "$(id -u)" = 0 ] || { echo "run this as root"; exit 1; }
-case "${1:-}" in start) start;; back) back;; '') for d in $BIG_DIRS; do [ ! -d "$d" ] || echo "$(du -shx "$d" | cut -f1) $d: $(mountpoint -q "$d" && echo data partition || echo system partition)"; done;; *) sed -n '2,7s/^# \{0,1\}//p' "$0"; exit 1;; esac
+case "${1:-}" in start) start;; back) back;; '') for d in $BIG_DIRS; do [ ! -d "$d" ] || echo "$(du -shx "$d" | cut -f1) $d: $(mountpoint -q "$d" && echo data partition || echo system partition)"; done;; *) sed -n '2,8s/^# \{0,1\}//p' "$0"; exit 1;; esac

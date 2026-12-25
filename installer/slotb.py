@@ -2,15 +2,16 @@
 # slotb.py <backup: p1.img...p7.img> <new files> <output>       factory disk: adds slot B entries, Android stays in slot A
 # slotb.py --empty <new files> <output>                         empty disk: Debian in both slots, no Android
 # slotb.py --replace <p1.img p2.img p3.img p5.img> <new files> <output>   disk without Android: replaces slot B only
+# slotb.py --rollback <p1.img p2.img p3.img p5.img> <saved p1.img p4.img p6.img p8.img> <output>   the same disk: slot B as it was saved, slot A as it is now
 # slotb.py --spare <p1.img p4.img p6.img p8.img> <output>       Android's slot A becomes a copy of slot B; also writes the files for it
 # New files: kernel-b.img, dtb-b.img, initramfs-disk.img (and initramfs-a.img). Output: fw_table-b.bin
 import gzip,struct,sys,zlib
 a=sys.argv[1:]; MODE=a.pop(0)[2:] if a and a[0].startswith('--') else 'factory'
-assert MODE in ('factory','empty','replace','spare') and len(a)==(2 if MODE in ('empty','spare') else 3), 'usage: see the top of this file'
+assert MODE in ('factory','empty','replace','rollback','spare') and len(a)==(2 if MODE in ('empty','spare') else 3), 'usage: see the top of this file'
 W=None if MODE=='empty' else a.pop(0); P,O=(None,*a) if MODE=='spare' else a; rd=lambda p:open(p,'rb').read()
 SEC={2:2048,3:67584,4:133120,5:198656,6:200704,7:202752,8:210944}; LIM={2:32<<20,3:32<<20,4:32<<20,5:1<<20,6:1<<20,7:4<<20,8:32<<20}
 AK,AD,AR=0x03000000,0x01f00000,0x02200000                       # kernel, DTB and initramfs addresses in RAM
-if P: kern,dtb,rfs=rd(P+'/kernel-b.img'),rd(P+'/dtb-b.img'),rd(P+'/initramfs-disk.img')
+if P and MODE!='rollback': kern,dtb,rfs=rd(P+'/kernel-b.img'),rd(P+'/dtb-b.img'),rd(P+'/initramfs-disk.img')
 u32=lambda b,o:struct.unpack_from('<I',b,o)[0]
 def entry(t,o,kind,addr,n,d): struct.pack_into('<BBIIIIII6s',t,o,kind,0x80,0,addr,SEC[n]*512,len(d),(len(d)+511)//512*512,sum(d)&0xffffffff,b'\0'*6)
 def checksum(t): return sum(t[12:0x20+u32(t,0x18)+u32(t,0x1c)])&0xffffffff
@@ -44,6 +45,12 @@ else:
             end=0xe0+u32(t,0x1c); t[at[7]:end]=t[at[7]+32:end]+bytes(32); struct.pack_into('<I',t,0x1c,u32(t,0x1c)-32); at=places(t)
         entry(t,at[2],2,AK,2,kern); entry(t,at[4],4,AD,5,dtb); entry(t,at[6],6,AR,3,rfa); nr=()
         for f,d in (('kernel-a',kern),('dtb-a',dtb),('initramfs-a',rfa)): open(f'{O}/{f}.img','wb').write(d)
+    elif MODE=='rollback':
+        s=rd(P+'/p1.img')[:8192]; assert s[:8]==b'VERONA__' and u32(s,0x18)==0xc0 and u32(s,8)==checksum(s), 'unknown saved table'
+        at,old=places(t),places(s); assert set(at)-GOLD=={2,3,4,5,6,0x2b}, 'this table is not from a disk without Android'; assert {3,5,0x2b}<=set(old), 'there is no Debian in the saved slot B'
+        def saved(kind,n): e=s[old[kind]:old[kind]+32]; assert u32(e,10)==SEC[n]*512; t[at[kind]:at[kind]+32]=e; return rd(f'{P}/p{n}.img')[:u32(e,14)]
+        kern,dtb,rfs=saved(0x2b,8),saved(3,6),saved(5,4); nr=(2,3,5)
+        assert b'no-android' in zlib.decompress(rfs,31), 'the saved initramfs is too old: it does not know disks without Android. Install a kernel package instead'
     else:
         at=places(t); assert set(at)-GOLD=={2,3,4,5,6,0x2b}, 'this table is not from a disk without Android'
         entry(t,at[3],3,AD,6,dtb); entry(t,at[5],5,AR,4,rfs); entry(t,at[0x2b],0x2b,AK,8,kern); nr=(2,3,5)

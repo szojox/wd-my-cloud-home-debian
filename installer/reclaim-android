@@ -13,7 +13,7 @@ case "${1:-}" in ''|--yes) YES=${1:-};; *) sed -n '2,8s/^# \{0,1\}//p' "$0"; exi
 # A lost SSH connection must not interrupt the writing: the work runs in its own session, this one only shows its log
 if [ -n "$YES" ] && [ -z "${RECLAIM_DETACHED:-}" ]; then
   exec 8>/run/reclaim-android.lock; flock -n 8 || die "it is already running, see $LOG"; : > $LOG
-  RECLAIM_DETACHED=1 setsid "$PWD/reclaim-android" --yes </dev/null >>$LOG 2>&1 & p=$!; exec 8>&-
+  RECLAIM_DETACHED=1 setsid bash "$PWD/reclaim-android" --yes </dev/null >>$LOG 2>&1 & p=$!; exec 8>&-
   tail -n +1 --pid=$p -f $LOG & t=$!; k=0; wait $p || k=$?; wait $t || true; exit $k
 fi
 
@@ -82,7 +82,8 @@ move() {
   mount -o remount,rw $T; [ ! -f $T/usr/local/lib/nas/common.sh ] || install -m644 common.sh $T/usr/local/lib/nas/common.sh       # it has to know the new layout
   umount $T; rmdir $T; T=; umount $Z; rmdir $Z; Z=; e2fsck -fn $NEW >/dev/null 2>&1 || die "file system error in the copy"
   e2label $NEW nas-root; blockdev --flushbufs $NEW; losetup -d $NEW; NEW=; sync; [ "$(label -O $((START*512)) $B)" = nas-root ] || die "the copy cannot be read back"
-  write_table; sync; echo "system copied and compared, the partition table now points to the copy"; }
+  write_table; e2label ${D}23 nas-old || true       # still the old place. If the factory table ever comes back, the old system must not start as if nothing had happened
+  sync; echo "system copied and compared, the partition table now points to the copy"; }
 
 grow() {
   echo "[3/3] system partition: 4.3 GB -> 6.3 GB"; [ -n "$YES" ] || return 0

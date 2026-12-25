@@ -100,6 +100,7 @@ An emulated NAS (QEMU, 1 GB of RAM, SATA disk, USB stick) with this Debian image
 | Factory disk: kernel update, rollback, `back-to-android` | works, slot A unchanged. After the rollback every partition has its old checksum |
 | Empty disk: installer, first start from slot B, data partition writable | works |
 | Empty disk: `bootConfig` left at slot A, as after a failed start | the spare copy starts and says so |
+| Factory disk with Debian: `reclaim-android`, all three steps with their restarts, start from the spare slot A, the start after it | works: 6.2 GB for the system, `big-dirs` active, back in slot B by itself. `back-to-android` refuses |
 | Web panel installed by the installer | installs; checked in a copy of the built system, not in a browser |
 
 **Not tested:** a real USB stick made by the wizard, formatting in Windows, and installation with these files on a real device. An empty disk has never been tried on real hardware.
@@ -118,12 +119,14 @@ An emulated NAS (QEMU, 1 GB of RAM, SATA disk, USB stick) with this Debian image
 | Start from the spare slot | goes back to slot B, at most three times in a row |
 | Running from slot A, slot B not selected, another kernel in slot B, Android partition mounted or in `/etc/fstab`, unknown partition table, packages being installed | refuses, nothing written |
 | All three steps on a copy of a real NAS: its boot partitions, its partition table and its system, with its own ARM programs | works, no file differs from the original, data partition and slot B unchanged. The third step was finished with the PC's own `resize2fs`, because the program emulation does not know that system call |
-| `big-dirs` in an isolated system: data partition missing, read-only or writable for others, interrupted copy, files written in the meantime, dangerous entries in the list | works or refuses as it should |
+| `update-kernel - --yes`, and `--rollback` to a kernel saved before Android was removed, with a power cut before each command that writes | Debian starts every time, from slot B or from the spare slot, and the same command finishes the job |
+| "Reinstall Debian" (`install-empty --system`), with a power cut before each command that writes | the same command works again, data partition byte for byte the same |
+| `big-dirs` in an isolated system: data partition missing, read-only or writable for others, interrupted copy, files written in the meantime, directory in use, start from the USB stick, dangerous entries in the list | works or refuses as it should |
 | `nas-install --demo`, both choices, to the last screen | works, "For good" wants the right serial number |
 
-Run it as root on Linux, for example in WSL: `python3 tests/reclaim.py -j 4`. It needs about 4 GB in `/dev/shm` and uses only its own files there.
+Run it as root on Linux, for example in WSL: `python3 tests/reclaim.py -j 4`. It takes about ten minutes, needs about 4 GB in `/dev/shm` and uses only its own files there.
 
-**Not tested:** a power cut in the middle of the one write that switches the partition table (one physical sector, so the disk writes it whole or not at all), and the choice "For good" on a real device. With the present file names the tool has run only on the fake disks.
+**Not tested:** a power cut in the middle of the one write that switches the partition table (one physical sector, so the disk writes it whole or not at all), and the choice "For good" on a real device. With the present file names the tool has run on the fake disks and in the emulator. On the real NAS it was an earlier version with the same steps.
 
 ## Repeating the disk and video test
 

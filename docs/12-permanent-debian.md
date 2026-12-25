@@ -78,7 +78,7 @@ Copy the files from the repository to the NAS and run them from there. The kerne
 
 ```
 scp installer/{reclaim-android,common.sh,slotb.py,gpt.py} root@<ADDRESS>:/root/installer/
-ssh root@<ADDRESS> bash /root/installer/reclaim-android
+ssh root@<ADDRESS> 'chmod 755 /root/installer/reclaim-android; /root/installer/reclaim-android'
 ```
 
 Also copy `installer/keep-debian` to `/usr/local/bin/`, so that the spare slot goes back to slot B by itself.
@@ -92,7 +92,7 @@ big-dirs                 # shows what is where
 big-dirs back            # moves everything back
 ```
 
-Add your own to `/etc/default/big-dirs`. Only directories that are not needed for starting are accepted. The programs themselves (`/usr`) stay on the system partition on purpose: Debian has to come up even when the data partition does not.
+Add your own to `/etc/default/big-dirs`. Only directories that are not needed for starting are accepted. A service that uses such a directory needs `After=big-dirs.service`. Docker is not among them, it has its own setting for this (`data-root`). A directory that a running program uses is moved at the next start. The programs themselves (`/usr`) stay on the system partition on purpose: Debian has to come up even when the data partition does not.
 
 ## Optional: a swap file
 

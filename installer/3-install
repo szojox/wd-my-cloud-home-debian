@@ -6,8 +6,8 @@ sha256sum -c --quiet SHA256SUMS TABLE.sha256 || die "installer files are damaged
 (cd "$K" && sha256sum -c --quiet SHA256SUMS) || die "no good backup from step 1"; . "$K/nas.conf"
 find_disk; check_layout; [ "$(blkid -s UUID -o value ${D}24)" = "$DATA_UUID" ] || die "the data partition is not the one in the backup"
 from_stick
-[ "$(md 1)" = $MD_P1 ] && [ "$(md 4)" = $MD_P4 ] && [ "$(md 6)" = $MD_P6 ] && [ "$(md 8)" = $MD_P8 ] || die "partitions 1/4/6/8 have changed since the backup"
-cmp -s ${D}8 <(head -c 33554432 /dev/zero) || die "slot B is not empty (partition 8), this is not the factory state"
+[ "$(md 1)" = $MD_P1 ] && [ "$(md 4)" = $MD_P4 ] && [ "$(md 6)" = $MD_P6 ] && [ "$(md 8)" = $MD_P8 ] || die "partitions 1/4/6/8 have changed since the backup. After an earlier or interrupted installation put the backup back first, see docs/05-recovery.md"
+cmp -s ${D}8 <(head -c 33554432 /dev/zero) || die "slot B is not empty (partition 8), this is not the factory state. After an earlier or interrupted installation put the backup back first, see docs/05-recovery.md"
 { [ "$(blkid -s TYPE -o value ${D}23)" = swap ] || [ "$(blkid -s LABEL -o value ${D}23)" = nas-root ]; } || die "partition 23 is neither Android swap nor an earlier installation attempt"
 ! grep -q "^${D}23 " /proc/swaps || die "swap on partition 23 is in use"; not_mounted 1 4 6 8 18 23
 system_size; smart

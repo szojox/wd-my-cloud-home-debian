@@ -25,11 +25,11 @@ write_part() { # file, partition: write, then verify by reading back from the di
 from_stick() { [ "$(findmnt -no SOURCE /)" = /dev/loop0 ] || die "run this from Debian started from the USB stick"; }
 smart() { [ -n "${TEST_DISK:-}" ] || smartctl -H -d sat $D | grep -q PASSED || die "SMART reports a disk problem"; }
 system_size() { U=$(df -BM --output=used / | tail -1 | tr -dc 0-9); [ $U -lt 1500 ] || die "system too large: $U MB"; }
-copy_system() { # the running system -> partition 23, compared file by file; then the wizard's answers (ANSWERS) are applied to the copy
+copy_system() { # the running system -> partition 23, compared file by file (without the journal copy, which flush-writes changes meanwhile); then the wizard's answers (ANSWERS) are applied to the copy
   mkfs.ext4 -q -F -L nas-root -m 1 -O ^orphan_file ${D}23; T=$(mktemp -d); Z=$(mktemp -d); mount --bind / $Z; mount ${D}23 $T
   trap 'umount $T $Z 2>/dev/null || true' EXIT
-  rsync -aHAX --numeric-ids $Z/ $T/; rm -f $T/etc/machine-id; touch $T/etc/machine-id; sync
-  rsync -aHAXncO --numeric-ids --delete --out-format='%n' --exclude=/lost+found --exclude=/etc/machine-id --exclude=/var/lib/samba --exclude=/var/cache --exclude=/var/lib/systemd --exclude=/var/lib/smartmontools $Z/ $T/ > /tmp/differences; [ ! -s /tmp/differences ] || { head /tmp/differences; die "the copied system differs from the original"; }
+  rsync -aHAX --numeric-ids --exclude=/var/log/ram-journal $Z/ $T/; rm -f $T/etc/machine-id; touch $T/etc/machine-id; sync
+  rsync -aHAXncO --numeric-ids --delete --out-format='%n' --exclude=/lost+found --exclude=/var/log/ram-journal --exclude=/etc/machine-id --exclude=/var/lib/samba --exclude=/var/cache --exclude=/var/lib/systemd --exclude=/var/lib/smartmontools $Z/ $T/ > /tmp/differences; [ ! -s /tmp/differences ] || { head /tmp/differences; die "the copied system differs from the original"; }
   rm -f $T/etc/nas-disk-done; sed -i '\# /srv/data ext4 #d' $T/etc/fstab      # nas-disk sets the disk up again at the first start from it
   echo "system copied and compared"; [ -z "${ANSWERS:-}" ] || ./configure-system $T "$ANSWERS"
   umount $T $Z; trap - EXIT; e2fsck -fn ${D}23 >/dev/null 2>&1 || die "file system error on 23"; }

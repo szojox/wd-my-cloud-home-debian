@@ -2,7 +2,7 @@
 Description=Large directories on the data partition
 RequiresMountsFor=/var/cache /var/lib
 After=srv-data.mount nas-disk.service
-Before=systemd-user-sessions.service apt-daily.service apt-daily-upgrade.service
+Before=systemd-user-sessions.service apt-daily.service apt-daily-upgrade.service cron.service
 ConditionPathIsMountPoint=/srv/data
 ConditionPathIsReadWrite=/srv/data
 [Service]

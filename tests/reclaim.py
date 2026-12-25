@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Tests installer/reclaim-android on image files, with the power cut at every step. Needs root, Linux, about 1 GB in /dev/shm for each job.
+"""Tests installer/reclaim-android, update-kernel and install-empty --system on image files, with the power cut at every step. Needs root, Linux, about 1 GB in /dev/shm for each job.
 
 reclaim.py [-j jobs] [text]      all tests, or only those with this text in their names
 Each test disk has the factory partitions, Android in slot A and a small Debian in slot B and on partition 23. The scripts run in their own
@@ -10,7 +10,7 @@ import concurrent.futures as cf, contextlib, fcntl, gzip, hashlib, itertools, os
 HERE = pathlib.Path(__file__).resolve().parent; INST = HERE.parent / 'installer'; sys.path[:0] = [str(HERE), str(INST)]
 import bootloader, gpt
 bootloader.print = lambda *a, **k: None     # redirect_stdout is not for threads
-SHM = pathlib.Path(tempfile.mkdtemp(prefix='reclaim-', dir='/dev/shm')); SECTORS = 15_000_000; ANDROID = b'ANDROID KERNEL' * 1000
+SHM = pathlib.Path(tempfile.mkdtemp(prefix='reclaim-', dir='/dev/shm')); SECTORS = 32_000_000; ANDROID = b'ANDROID KERNEL' * 1000
 WRITERS = 'dd rsync mkfs.ext4 e2label resize2fs e2fsck umount losetup sync'.split()
 def sh(*a, **k): return subprocess.run([str(x) for x in a], check=True, capture_output=True, text=True, **k).stdout.strip()
 LOCKS = {}     # udev leaves a locked disk alone. Otherwise it reads the partitions again after every write, and they vanish for a moment
@@ -52,10 +52,10 @@ def kernel(version):
 
 def tree(root):
     for d in 'bin sbin lib lib64'.split(): (root / d).symlink_to('usr/' + d)
-    for d in 'usr/lib/systemd usr/local/lib/nas etc dev proc sys run tmp srv/data var/lib var/log root/installer mnt home'.split(): (root / d).mkdir(parents=True)
+    for d in 'usr/lib/systemd usr/local/lib/nas etc dev proc sys run tmp srv/data var/lib var/log root/installer mnt home boot'.split(): (root / d).mkdir(parents=True)
     (root / 'usr/lib/systemd/systemd').write_text('x'); (root / 'usr/lib/systemd/systemd').chmod(0o755)
     (root / 'etc/fstab').write_text('LABEL=nas-root / ext4 noatime 0 1\n'); (root / 'etc/machine-id').write_text('0123456789abcdef\n'); shutil.copy(INST / 'common.sh', root / 'usr/local/lib/nas')
-    for f in ('reclaim-android', 'common.sh', 'slotb.py', 'gpt.py', 'keep-debian'): shutil.copy(INST / f, root / 'root/installer'); (root / 'root/installer' / f).chmod(0o755)
+    for f in ('reclaim-android', 'common.sh', 'slotb.py', 'gpt.py', 'keep-debian', 'update-kernel', 'install-empty'): shutil.copy(INST / f, root / 'root/installer'); (root / 'root/installer' / f).chmod(0o755)
     for i in range(40): (root / f'home/{i}').write_bytes(os.urandom(300_000)); os.chown(root / f'home/{i}', 1000 + i, 100)
     os.link(root / 'home/1', root / 'home/hardlink'); os.setxattr(root / 'home/2', 'user.x', b'y'); os.mknod(root / 'home/node', 0o600 | 0o020000, os.makedev(1, 3))
 def manifest(root):
@@ -66,6 +66,11 @@ def manifest(root):
         st = p.lstat(); s[r] = (st.st_mode, st.st_uid, st.st_gid, st.st_nlink if p.is_file() else 0, hashlib.md5(p.read_bytes()).hexdigest() if p.is_file() and not p.is_symlink() else '')
     return s
 
+def kernel_package(p, initrd, version):     # what kernel-package.sh makes, as far as update-kernel looks at it
+    p.mkdir(); (p / 'VERSION').write_text('9.9.9-test\n'); (p / 'kernel-b.img').write_bytes(kernel(version)); (p / 'dtb-b.img').write_bytes(os.urandom(30000)); (p / 'initramfs-disk.img').write_bytes(gzip.compress(initrd + cpio({'./etc/new': b'x'}), 9, mtime=0).ljust(4 << 20, b'\0'))
+    (p / 'm/lib/modules/9.9.9-test').mkdir(parents=True); (p / 'm/lib/modules/9.9.9-test/modules.dep').write_text(''); sh('tar', '-C', p / 'm', '-czf', p / 'modules.tgz', 'lib'); shutil.rmtree(p / 'm')
+    for f in ('config', 'System.map'): (p / f'{f}-9.9.9-test').write_text('x')
+    (p / 'SHA256SUMS').write_text(sh('bash', '-c', 'cd "$0" && sha256sum *', p) + '\n')
 def make_base():
     img = SHM / 'base.img'; img.touch(); os.truncate(img, SECTORS * 512); a, b = gpt.gpt(SECTORS); w = SHM / 'w'; w.mkdir()
     with open(img, 'r+b') as f: f.write(a); f.seek((SECTORS - 1) * 512); f.write(b)
@@ -88,9 +93,14 @@ def make_base():
         sh('mkfs.ext4', '-q', '-F', '-L', 'nas-root', '-m', 1, '-O', '^orphan_file', L + 'p23'); sh('mkfs.ext4', '-q', '-F', L + 'p24')
         with mounted(L + 'p23') as m: tree(m); man = manifest(m)
         with mounted(L + 'p24') as m: (m / 'photo').write_bytes(os.urandom(5_000_000))
+    kernel_package(w / 'pkg', initrd, open('/proc/version').read() + 'NEW')
     stick = SHM / 'stick.img'; stick.touch(); os.truncate(stick, 100 << 20); sh('mkfs.ext4', '-q', '-F', stick)
     with loop(stick) as L:
-        with mounted(L) as m: tree(m)
+        with mounted(L) as m:
+            tree(m); (m / 'var/log/ram-journal').mkdir(); i = m / 'root/installer'
+            for f in (w / 'pkg').iterdir(): shutil.copy(f, i)
+            (i / 'initramfs-a.img').write_bytes(gzip.compress(cpio({'./init': (INST / 'init-disk').read_bytes(), './etc/slot': b'A\n'}), 9, mtime=0).ljust(4 << 20, b'\0'))
+            (i / 'SHA256SUMS').write_text(sh('bash', '-c', 'cd "$0" && sha256sum *.img *.py', i) + '\n'); global STICK_MAN; STICK_MAN = manifest(m)
     return img, stick, man
 def digest(img, *ranges):     # only what is not zero: the images are mostly holes
     h = hashlib.md5(); f = os.open(img, os.O_RDONLY)
@@ -109,7 +119,7 @@ P23, P24, P24_END, END = 9609216 * 512, 13803520 * 512, (SECTORS - 4) * 512, SEC
 def outside(img): return digest(img, (0, P23), (P24, END))     # everything except partition 23: mounting the system there changes it anyway
 
 WRAP = '''#!/bin/bash
-n=$(($(cat /run/w/count)+1)); echo $n > /run/w/count; echo "$n @N@ $*" >> /run/w/commands; [ $n != "$(cat /run/w/stop)" ] || { [ "$(cat /run/w/torn)" != 1 ] || { a=(); for x; do case "$x" in if=/tmp/*) head -c $(($(stat -c %s "${x#if=}")/2)) "${x#if=}" > /tmp/torn; x=if=/tmp/torn;; esac; a+=("$x"); done; @R@ "${a[@]}"; }; touch /run/w/cut; sleep 1000; }
+n=$(($(cat /run/w/count)+1)); echo $n > /run/w/count; echo "$n @N@ $*" >> /run/w/commands; [ $n != "$(cat /run/w/stop)" ] || { [ "$(cat /run/w/torn)" != 1 ] || { a=(); for x; do case "$x" in if=/tmp/*|if=*.img) head -c $(($(stat -c %s "${x#if=}")/2)) "${x#if=}" > /tmp/torn; x=if=/tmp/torn;; esac; a+=("$x"); done; @R@ "${a[@]}"; }; touch /run/w/cut; sleep 1000; }
 exec @R@ "$@"'''
 INNER = r'''set -e; R=$1; ROOT=$2; W=$3; shift 3; mount --make-rprivate /; mount $ROOT $R; touch $W/mounted; for d in usr lib64 dev sys; do [ ! -d /$d ] || [ -L /$d ] || mount --rbind /$d $R/$d; done; mount -t proc proc $R/proc; mount -t tmpfs t $R/run; mount -t tmpfs t $R/tmp
 mkdir $R/run/w $R/run/old; mount --bind $W $R/run/w; mkdir -p $R/etc/alternatives; mount --bind /etc/alternatives $R/etc/alternatives; cd $R; pivot_root . run/old; umount -l /run/old; export PATH=/run/w/bin:/usr/sbin:/usr/bin; cd /; exec "$@"'''
@@ -121,7 +131,9 @@ def run(img, *cmd, stop=0, torn=0, stick=None, before=''):
     (w / 'bin/systemctl').write_text('#!/bin/sh\n[ "$1" = reboot ] || [ "$*" = "is-active -q ssh" ]\n'); (w / 'bin/ip').write_text('#!/bin/sh\necho inet\n')
     for f in (w / 'bin').iterdir(): f.chmod(0o755)
     with contextlib.ExitStack() as s:
-        if stick: root = s.enter_context(loop(stick, '/dev/loop0'))
+        if stick:     # each run has its own stick. On the NAS the stick's system is always /dev/loop0, here it only says so
+            own = w / 'stick.img'; sh('cp', '--sparse=always', stick, own); s.callback(own.unlink); root = s.enter_context(loop(own))
+            before = 'findmnt() { [ "$*" = "-no SOURCE /" ] && echo /dev/loop0 || /usr/bin/findmnt "$@"; }; export -f findmnt; ' + before
         L = s.enter_context(loop(img)); root = root if stick else L + 'p23'
         e = dict(os.environ, TEST_DISK=L + 'p', TEST_WHOLE_DISK=L); out = open(w / 'out', 'w+')
         p = subprocess.Popen(['unshare', '-mpf', '--kill-child', 'bash', '-c', INNER, '-', r, root, w, 'bash', '-c', before + ' "$@"', '-', *cmd], env=e, stdout=out, stderr=out, stdin=subprocess.DEVNULL)
@@ -137,7 +149,7 @@ def run(img, *cmd, stop=0, torn=0, stick=None, before=''):
                 if x.split()[1].rsplit('/')[-1] == os.path.basename(L): subprocess.run(['losetup', '-d', x.split()[0]])
         out.seek(0); return None if cut else p.returncode, out.read(), (w / 'commands').read_text().splitlines()
 
-def start(img, up=True):
+def start(img, up=True, man=None):
     """One power-on. up=False: the power goes off before boot-ok. -> 'A'/'B' for Debian from that slot, ANDROID, RESCUE or USB"""
     try:
         with open(img, 'rb') as f: slot, bc, (k, _, i) = bootloader.start(f)
@@ -148,7 +160,7 @@ def start(img, up=True):
         with mounted(L + 'p18') as m: (m / 'bootConfig').write_bytes(b'2:A:1:;\n' if (m / 'no-android').exists() else b'0:F:0:;\n')
         if subprocess.run(['blkid', '-p', '-s', 'LABEL', '-o', 'value', L + 'p23'], capture_output=True, text=True).stdout.strip() != 'nas-root': return 'RESCUE'
         assert subprocess.run(['e2fsck', '-p', L + 'p23'], capture_output=True).returncode < 2
-        with mounted(L + 'p23') as m: x = manifest(m); diff = {k for k in {**MAN, **x} if MAN.get(k) != x.get(k)}; assert not diff, f'files changed: {diff}'
+        with mounted(L + 'p23') as m: x = manifest(m); want = man or MAN; diff = {k for k in {**want, **x} if want.get(k) != x.get(k) and not (man and k == 'etc/machine-id')}; assert not diff, f'files changed: {diff}'
         if up:
             with mounted(L + 'p18') as m: (m / 'bootConfig').write_bytes(b'2:B:1:;\n')
     return slot
@@ -191,6 +203,47 @@ def refuses(name, text, stage=0, before='', change=None, args=(TOOL, '--yes'), s
         h = outside(img); c, o, _ = run(img, *args, before=before, stick=stick); assert c not in (0, None) and text in o, f'{name}: {c} {o}'
         assert outside(img) == h, f'{name}: something was written'
 
+# --- update-kernel on a disk without Android. Partition 24 is mounted, the modules go to a tmpfs, never to the PC's own /usr
+UK = '''mount -t tmpfs t /usr/local; mkdir -p /usr/local/lib/nas; cp /root/installer/common.sh /usr/local/lib/nas/; mount -t tmpfs t /usr/lib/modules; mount -t tmpfs t /boot; mount ${TEST_DISK}24 /srv/data; cd /srv/data/system/pkg;'''
+def with_package(img, old):     # the package, and the partitions 1, 4, 6, 8 of the disk "old" as the previous kernel
+    with loop(old) as L: saved = {p: pathlib.Path(f'{L}p{p}').read_bytes() for p in (1, 4, 6, 8)}
+    with loop(img) as L, mounted(L + 'p24') as m:
+        s = m / 'system'; s.mkdir(exist_ok=True); shutil.copytree(SHM / 'w/pkg', s / 'pkg', dirs_exist_ok=True); c = s / 'previous-kernel'; c.mkdir(exist_ok=True)
+        for f in ('update-kernel', 'slotb.py'): shutil.copy(INST / f, s / 'pkg'); (s / 'pkg' / f).chmod(0o755)
+        for p, d in saved.items(): (c / f'p{p}.img').write_bytes(d)
+        (c / 'SHA256SUMS').write_text(sh('bash', '-c', 'cd "$0" && sha256sum p*.img', c) + '\n')
+def slot_kernel(img, slot):
+    with loop(img) as L: return hashlib.md5(pathlib.Path(f"{L}p{dict(A=2, B=8)[slot]}").read_bytes()).hexdigest()
+def each(f, n, jobs=3):     # f(1) ... f(n)
+    with cf.ThreadPoolExecutor(jobs) as ex: list(ex.map(f, range(1, n + 1)))
+    return f'{n} power cuts'
+def kernel_update(*args):     # the whole way and then with the power cut at each command. Slot A must start whatever happens
+    with copy(STAGE[3]) as img:
+        with_package(img, BASE); a, b = slot_kernel(img, 'A'), slot_kernel(img, 'B'); full = SHM / f'u{time.time_ns()}.img'; sh('cp', '--sparse=always', img, full)
+        try:
+            c, o, k = run(full, './update-kernel', *args, before=UK); assert c == 0, o
+            assert slot_kernel(full, 'A') == a and (slot_kernel(full, 'B') == b) == (args == ('--rollback',)), 'wrong kernel'
+            assert [start(full, False), start(full, False), start(full, False)] == ['B', 'A', 'A'] and start(full) == 'A' and start(full) == 'B'
+        finally: full.unlink()
+        def one(n):
+            with copy(img) as x:
+                c, o, kk = run(x, './update-kernel', *args, stop=n, torn=1, before=UK); assert c is None, o
+                got = [start(x, False), start(x, False)]; assert got in (['B', 'A'], ['A', 'A']), f'{kk[-1][:80]}: {got}'
+                c, o, _ = run(x, './update-kernel', *args, before=UK); assert c == 0, f'{kk[-1][:80]}: again: {o}'; assert start(x) == 'B'
+                if args != ('--rollback',):     # the repeated update must not have replaced the last good kernel
+                    c, o, _ = run(x, './update-kernel', '--rollback', before=UK); assert c == 0 and slot_kernel(x, 'B') == b, f'{kk[-1][:80]}: rollback: {o}'; assert start(x) == 'B'
+        return each(one, len(k))
+def reinstall():     # install-empty --system: whenever it is interrupted, the same command works again and the data stays
+    e = 'export TEST_SERIAL=SER1;'; tool = '/root/installer/install-empty'
+    with copy(STAGE[3]) as img:
+        c, o, _ = run(img, tool, stick=STICK, before=e); assert c == 0 and 'KEEP the data' in o, o
+        with copy(img) as x: c, o, k = run(x, tool, '--system', 'SER1', stick=STICK, before=e); assert c == 0, o; assert start(x, man=STICK_MAN) == 'B' and data(x) == DATA
+        def one(n):
+            with copy(img) as x:
+                c, o, kk = run(x, tool, '--system', 'SER1', stick=STICK, stop=n, torn=1, before=e); assert c is None, o
+                c, o, _ = run(x, tool, '--system', 'SER1', stick=STICK, before=e); assert c == 0, f'{kk[-1][:80]}: again: {o}'; assert start(x, man=STICK_MAN) == 'B' and start(x, man=STICK_MAN) == 'B' and data(x) == DATA
+        return each(one, len(k), 4)
+
 if __name__ == '__main__':
     jobs = int(sys.argv[sys.argv.index('-j') + 1]) if '-j' in sys.argv else 4; t0 = time.time(); bad = 0
     try:
@@ -210,17 +263,9 @@ if __name__ == '__main__':
             ('unknown partition table', 'neither the factory one nor ours', 0, '', lambda L: subprocess.run(['dd', 'if=/dev/urandom', f'of={L}', 'bs=1', 'seek=440', 'count=4', 'conv=notrunc,fsync'], capture_output=True)),
             ('packages being installed', 'packages are being installed', 1, '''mkdir -p /var/lib/dpkg; python3 -c 'import fcntl,time; f=open("/var/lib/dpkg/lock-frontend","w"); fcntl.lockf(f,fcntl.LOCK_EX); time.sleep(99)' & while [ ! -e /var/lib/dpkg/lock-frontend ]; do sleep .1; done; sleep 1;'''),
             ('Android partition in fstab', 'is in /etc/fstab', 0, 'echo "${TEST_DISK}19 /mnt ext4 ro 0 0" >> /etc/fstab;'))]
-        tests += [('unattended-upgrades is idle', idle_upgrades)]
+        tests += [('unattended-upgrades is idle', idle_upgrades), ('kernel update without Android', kernel_update, '-', '--yes'), ('rollback to a kernel saved before Android was removed', kernel_update, '--rollback')]
         def boot_config(L, x):
             with mounted(L + 'p18') as m: (m / 'bootConfig').write_bytes(x)
-        only = sys.argv[-1] if len(sys.argv) in (2, 4) else ''; tests = [t for t in tests if only in t[0]]; done = len(tests)
-        with cf.ThreadPoolExecutor(jobs) as ex:
-            fs = {ex.submit(f, *a): (n, a) for n, f, *a in tests}
-            for r in cf.as_completed(fs):
-                n, a = fs[r]
-                try: x = r.result(); print('OK  ', n, x or '')
-                except Exception as e: bad += 1; print('BAD ', n, a[:3], type(e).__name__, str(e)[-900:])
-        # from the USB stick (always /dev/loop0, so one at a time)
         def stick_all():
             with copy(BASE) as img:
                 c, o, k = run(img, TOOL, '--yes', stick=STICK); assert c == 0 and 'Nothing left to do' in o, o; assert start(img) == 'B'; finished(img); return k
@@ -235,11 +280,14 @@ if __name__ == '__main__':
                 for i in range(4):
                     c, o, _ = run(img, '/root/installer/keep-debian', before=b); assert c == 0 and (f'{i+1} of 3' in o if i < 3 else 'failed 3 times' in o), o
                     s = start(img, False); assert s == ('B' if i < 3 else 'A'), s
-        for n, f in (('from the stick, all steps', stick_all), ('from the stick, factory partition table put back', stick_repair), ('spare slot returns to slot B, 3 times at most', spare_returns)):
-            if only not in n: continue
-            done += 1
-            try: f(); print('OK  ', n)
-            except Exception as e: bad += 1; print('BAD ', n, type(e).__name__, str(e)[-1500:])
+        tests = [('Reinstall Debian, interrupted and repeated', reinstall)] + tests + [('from the stick, all steps', stick_all), ('from the stick, factory partition table put back', stick_repair), ('spare slot returns to slot B, 3 times at most', spare_returns)]
+        only = sys.argv[-1] if len(sys.argv) in (2, 4) else ''; tests = [t for t in tests if only in t[0]]; done = len(tests)
+        with cf.ThreadPoolExecutor(jobs) as ex:
+            fs = {ex.submit(f, *a): (n, a) for n, f, *a in tests}
+            for r in cf.as_completed(fs):
+                n, a = fs[r]
+                try: x = r.result(); print('OK  ', n, x or '')
+                except Exception as e: bad += 1; print('BAD ', n, a[:3], type(e).__name__, str(e)[-900:])
         print(f'{done} tests, {bad} bad, {time.time()-t0:.0f} s')
     finally: shutil.rmtree(SHM, ignore_errors=True)
     sys.exit(bool(bad))

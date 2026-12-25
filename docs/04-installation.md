@@ -56,6 +56,6 @@ On the computer, after a build: `bash installer/kernel-package.sh`. Copy `output
 reboot
 ```
 
-On a disk without Android there is no `nas-backup` to give; write `-` in its place. Slot A keeps the kernel it has.
+On a disk without Android there is no `nas-backup` to give; write `-` in its place. Slot A keeps the kernel it has. While slot B is being written, slot A is selected, so a power cut leaves a NAS that starts; Debian then stays on slot A until you repeat the update or roll it back.
 
-To roll back: `./update-kernel --rollback`. Do a [trial boot](06-trial-boot.md) first: a kernel that hangs before the initramfs keeps slot B in a loop, and then only the USB stick helps.
+To roll back: `./update-kernel --rollback`. This also works with a kernel saved before Android was removed; slot A stays as it is. Do a [trial boot](06-trial-boot.md) first: a kernel that hangs before the initramfs keeps slot B in a loop, and then only the USB stick helps.
